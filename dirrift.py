@@ -403,12 +403,27 @@ class FileOps:
             raise RuntimeError('dry-run mode — deletion disabled')
         path.unlink()
 
-    def copy(self, src: Path, dst: Path) -> None:
-        """Copy *src* → *dst*, preserving metadata.  ⚠ DISK MUTATION."""
+    def copy(self, src: Path, dst: Path, verify_hash: str | None = None) -> None:
+        """Copy *src* → *dst* with verification.  ⚠ DISK MUTATION."""
         if self._dry_run:
             raise RuntimeError('dry-run mode — copy disabled')
+
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        tmp = dst.with_suffix(dst.suffix + '.dirrift_tmp')
+        try:
+            shutil.copy2(src, tmp)
+            src_st = src.stat()
+            tmp_st = tmp.stat()
+            if src_st.st_size != tmp_st.st_size:
+                raise OSError(f'size mismatch: src={src_st.st_size} dst={tmp_st.st_size}')
+            if verify_hash:
+                src_h = hash_file(src, verify_hash)
+                dst_h = hash_file(tmp, verify_hash)
+                if src_h != dst_h:
+                    raise OSError(f'hash mismatch after copy: {src_h} != {dst_h}')
+            tmp.rename(dst)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 # ── hashing (read-only) ─────────────────────────────────────────────────────
@@ -1518,7 +1533,7 @@ class DirRift(App):
                 stale += 1
                 continue
             try:
-                self._file_ops.copy(src, dst)
+                self._file_ops.copy(src, dst, verify_hash=self._algo)
                 if keep is Side.LEFT:
                     entry.right_size = entry.left_size
                     entry.right_mtime = entry.left_mtime
@@ -1579,7 +1594,7 @@ class DirRift(App):
                 stale += 1
                 continue
             try:
-                self._file_ops.copy(src, dst)
+                self._file_ops.copy(src, dst, verify_hash=self._algo)
                 if entry.status == FileStatus.LEFT_ONLY:
                     entry.right_path  = dst
                     entry.right_size  = entry.left_size

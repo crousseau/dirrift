@@ -1,0 +1,29 @@
+# Temporary Files
+*~
+*.autosave
+*.swp
+
+# IDE files
+.idea
+*pyproject.user*
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db 
+.asv
+*rtf
+.ipynb_checkpoints
+
+# Distutils files
+dist
+build
+
+# pyc files
+*.pyc
+*.pyxc
+*.pyxbldc

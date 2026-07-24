@@ -40,6 +40,7 @@ Keys  (see also: ? in-app):
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import os
 import re
@@ -369,12 +370,22 @@ class HashCache:
         return bool(self._map)
 
 
+def _mutates(fn):
+    """Decorator for FileOps methods that modify disk. Gates on dry_run."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        if self._dry_run:
+            raise RuntimeError(f'dry-run mode — {fn.__name__} disabled')
+        return fn(self, *args, **kwargs)
+    return wrapper
+
+
 # ── file operations ( sole class that mutates disk) ─────────────────────
 class FileOps:
     """Encapsulates every disk-mutating operation.
 
     Only methods on this class may delete / move / write files.
-    In dry-run mode all mutations raise ``RuntimeError``.
+    Methods decorated with ``@_mutates`` raise ``RuntimeError`` in dry-run mode.
     """
 
     def __init__(self, *, dry_run: bool = False):
@@ -397,17 +408,14 @@ class FileOps:
             return f'mtime changed: {path.name}'
         return None
 
+    @_mutates
     def delete(self, path: Path) -> None:
         """Unlink *path*.  ⚠ DISK MUTATION."""
-        if self._dry_run:
-            raise RuntimeError('dry-run mode — deletion disabled')
         path.unlink()
 
+    @_mutates
     def copy(self, src: Path, dst: Path, verify_hash: str | None = None) -> None:
         """Copy *src* → *dst* with verification.  ⚠ DISK MUTATION."""
-        if self._dry_run:
-            raise RuntimeError('dry-run mode — copy disabled')
-
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_suffix(dst.suffix + '.dirrift_tmp')
         try:
@@ -424,6 +432,34 @@ class FileOps:
             tmp.rename(dst)
         finally:
             tmp.unlink(missing_ok=True)
+
+    @_mutates
+    def keep_both(self, left: Path, right: Path, verify_hash: str | None = None) -> tuple[Path, Path]:
+        """
+        Rename both versions with side suffixes, copy to both sides.
+
+        .. HINT::
+            This is for the I'll deal with this later. Let's first merge so I can
+            remove one of the copies kind of situation
+
+        Returns (left_new_name, right_new_name).
+        ⚠ DISK MUTATION — 2 renames + 2 copies.
+        """
+        def _suffixed(p: Path, tag: str) -> Path:
+            return p.with_name(f'{p.stem}.{tag}{p.suffix}')
+
+        l_tagged = _suffixed(left, 'LEFT')
+        r_tagged = _suffixed(right, 'RIGHT')
+
+        # rename originals
+        left.rename(l_tagged)
+        right.rename(r_tagged)
+
+        # cross-copy so both sides have both versions
+        self.copy(l_tagged, r_tagged.parent / l_tagged.name, verify_hash=verify_hash)
+        self.copy(r_tagged, l_tagged.parent / r_tagged.name, verify_hash=verify_hash)
+
+        return l_tagged, r_tagged
 
 
 # ── hashing (read-only) ─────────────────────────────────────────────────────
@@ -840,6 +876,7 @@ class DirRift(App):
         Binding('c',                 'copy_missing',        'Copy→Missing'),
         Binding('less_than_sign',    'resolve_right',       '←Overwrite'),
         Binding('greater_than_sign', 'resolve_left',        '→Overwrite'),
+        Binding('b',                 'keep_both',           'Keep Both'),
         Binding('i',                 'toggle_same',         'Show/Hide ≡'),
         Binding('slash',             'search',              'Search'),
         Binding('f',                 'filter',              'Filter'),
@@ -1558,11 +1595,49 @@ class DirRift(App):
             self.push_screen(ConfirmScreen(f'{fail} operation(s) failed', '\n'.join(errors[:20]),
                                            action='OK'))
 
+    # ── on_success helpers (main thread only) ─────────────────────────────
+
+
+    def _keep_both_on_success(self, entry: FileEntry) -> None:
+        """Replace one DIFFERENT entry with two IDENTICAL entries."""
+        self._all.remove(entry)
+        base = Path(entry.rel_path)
+        for tag in ('LEFT', 'RIGHT'):
+            new_name = f'{base.stem}.{tag}{base.suffix}'
+            rel = str(base.parent / new_name) if str(base.parent) != '.' else new_name
+            l_path = self.left_dir / rel
+            r_path = self.right_dir / rel
+            try:
+                st = l_path.stat()
+                sz, mt = st.st_size, st.st_mtime
+            except OSError:
+                sz, mt = None, None
+            self._all.append(FileEntry(
+                rel_path=rel, status=FileStatus.IDENTICAL,
+                left_path=l_path, right_path=r_path,
+                left_size=sz, right_size=sz,
+                left_mtime=mt, right_mtime=mt,
+            ))
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  ACTIONS → build BatchTask lists → _run_batch
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _format_transfers(self, items: list[tuple[FileEntry, Path, Path]]) -> list[str]:
+        return [f'{src}  →  {dst}' for _, src, dst in items]
+
+    def _guard_dry_run(self, action: str) -> bool:
+        """Show dry-run warning and return True if mutations are blocked."""
+        if self._file_ops.dry_run:
+            self._set_summary(styled(f'dry-run mode — {action} disabled', Sty.WARN))
+            return True
+        return False
+
+
     # ── copy missing ──────────────────────────────────────────────────────
     def action_copy_missing(self) -> None:
         """Copy file(s) to whichever side is missing."""
-        if self._file_ops.dry_run:
-            self._set_summary('[yellow]dry-run mode — copy disabled[/yellow]')
+        if self._guard_dry_run('copy'):
             return
         targets = self._get_action_target_entries()
         copyable: list[tuple[FileEntry, Path, Path]] = []
@@ -1687,6 +1762,33 @@ class DirRift(App):
             entry.status = FileStatus.RIGHT_ONLY
         else:
             self._all.remove(entry)
+    # ── resolve (overwrite one side or keep both) ──────────────────────────────────────
+
+    def action_keep_both(self) -> None:
+        """Park conflicts: suffix with LEFT/RIGHT, copy both to both sides."""
+        if self._guard_dry_run('keep-both'):
+            return
+        targets = self._get_action_target_entries()
+        resolvable = [(e, e.left_path, e.right_path)
+                      for e in targets if e.status == FileStatus.DIFFERENT and e.left_path and e.right_path]
+        if not resolvable:
+            return
+        preview = [f'{e.rel_path}  →  .LEFT{e.left_path.suffix} + .RIGHT{e.right_path.suffix}'
+                   for e, _, _ in resolvable]
+        self.push_screen(
+            ConfirmScreen(f'Keep both versions for {len(resolvable)} file(s)?',
+                          'Renames originals and cross-copies so both sides match.',
+                          action='Keep Both', paths=preview),
+            callback=lambda ok: ok and self._do_keep_both(resolvable))
+
+    def _do_keep_both(self, items: list[tuple[FileEntry, Path, Path]]) -> None:
+        tasks = [BatchTask(
+            entry=e, check_path=src, check_size=e.side_size(Side.LEFT), check_mtime=e.side_mtime(Side.LEFT),
+            execute=partial(self._file_ops.keep_both, src, dst, verify_hash=self._algo),
+            on_success=partial(self._keep_both_on_success, e),
+            label=e.rel_path,
+        ) for e, src, dst in items]
+        self._run_batch(tasks, 'Keeping both', 'parked')
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -1809,7 +1911,6 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(f'error: not a directory: {d}')
 
     file_ops = FileOps(dry_run=opts.dry_run)
-    print(f'Starting app with settings: {opts}')
     DirRift(opts, file_ops).run()
 
 

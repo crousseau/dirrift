@@ -83,6 +83,65 @@ def dbg(msg: str) -> None:
     _DBG.write(msg + '\n')
     _DBG.flush()
 
+
+# ── semantic styling ─────────────────────────────────────────────────────────
+class Sty(Enum):
+    """Semantic colour roles — no raw colour strings outside _THEMES."""
+    OK = auto(); WARN = auto(); ERR = auto(); INFO = auto()
+    MUTED = auto(); ACCENT = auto()
+    ST_SAME = auto(); ST_DIFF = auto(); ST_LEFT = auto(); ST_RIGHT = auto()
+
+_THEMES: dict[str, dict[Sty, str]] = {
+    'dark': {
+        Sty.OK: 'green', Sty.WARN: 'yellow', Sty.ERR: 'red',
+        Sty.INFO: 'blue', Sty.MUTED: 'dim', Sty.ACCENT: 'bold',
+        Sty.ST_SAME: 'dim', Sty.ST_DIFF: 'bold yellow',
+        Sty.ST_LEFT: 'bold cyan', Sty.ST_RIGHT: 'bold medium_purple',
+    },
+    'light': {
+        Sty.OK: 'dark_green', Sty.WARN: 'dark_orange', Sty.ERR: 'red3',
+        Sty.INFO: 'dark_blue', Sty.MUTED: 'dim', Sty.ACCENT: 'bold',
+        Sty.ST_SAME: 'dim', Sty.ST_DIFF: 'bold dark_orange',
+        Sty.ST_LEFT: 'bold dark_cyan', Sty.ST_RIGHT: 'bold purple',
+    },
+}
+
+_active_theme: dict[Sty, str] = _THEMES['dark']
+
+def set_theme(name: str) -> None:
+    global _active_theme
+    _active_theme = _THEMES[name]
+
+def sty(role: Sty) -> str:
+    """Raw Rich style string for *role* — use with ``Text(style=…)``."""
+    return _active_theme[role]
+
+def styled(text: str, role: Sty) -> str:
+    """Wrap *text* in Rich markup for the given semantic *role*."""
+    s = _active_theme[role]
+    return f'[{s}]{text}[/{s}]'
+
+_TEXTUAL_TO_PYGMENTS = {
+    'textual-dark':     'ansi_dark',
+    'textual-light':    'ansi_light',
+    'nord':             'nord',
+    'gruvbox':          'gruvbox-dark',
+    'dracula':          'dracula',
+    'monokai':          'monokai',
+    'tokyo-night':      'one-dark',
+    'catppuccin-mocha': 'one-dark',
+    'solarized-light':  'solarized-light',
+    'solarized-dark':   'solarized-dark',
+}
+_PYGMENTS_FALLBACK = 'ansi_dark'
+
+def _pygments_theme(app: App) -> str:
+    name = getattr(app, 'theme', None)
+    return _TEXTUAL_TO_PYGMENTS.get(name, _PYGMENTS_FALLBACK)
+
+#############
+
+
 # ── hash algorithm registry ─────────────────────────────────────────────────
 def make_hasher(algo: str):
     """Create a fresh hasher for *algo*.  Raises on missing dependency."""
@@ -123,11 +182,11 @@ class FileStatus(Enum):
     RIGHT_ONLY = 'right_only'
 
 
-STATUS_STYLE = {
-    FileStatus.IDENTICAL:  'dim',
-    FileStatus.DIFFERENT:  'bold yellow',
-    FileStatus.LEFT_ONLY:  'bold cyan',
-    FileStatus.RIGHT_ONLY: 'bold medium_purple',
+STATUS_STYLE: dict[FileStatus, Sty] = {
+    FileStatus.IDENTICAL:  Sty.ST_SAME,
+    FileStatus.DIFFERENT:  Sty.ST_DIFF,
+    FileStatus.LEFT_ONLY:  Sty.ST_LEFT,
+    FileStatus.RIGHT_ONLY: Sty.ST_RIGHT,
 }
 STATUS_ICON = {
     FileStatus.IDENTICAL:  '≡ SAME ',
@@ -151,11 +210,11 @@ SORT_KEYS = [
 
 # ── constants for the bar ────────────────────────────────────────────
 BAR_WIDTH = 30
-BAR_STYLES = {
-    FileStatus.IDENTICAL:  ('dim',            '░'),
-    FileStatus.DIFFERENT:  ('yellow',         '█'),
-    FileStatus.LEFT_ONLY:  ('cyan',           '█'),
-    FileStatus.RIGHT_ONLY: ('medium_purple',  '█'),
+BAR_STYLES: dict[FileStatus, tuple[Sty, str]] = {
+    FileStatus.IDENTICAL:  (Sty.ST_SAME,  '░'),
+    FileStatus.DIFFERENT:  (Sty.ST_DIFF,  '█'),
+    FileStatus.LEFT_ONLY:  (Sty.ST_LEFT,  '█'),
+    FileStatus.RIGHT_ONLY: (Sty.ST_RIGHT, '█'),
 }
 BAR_ORDER = (FileStatus.DIFFERENT, FileStatus.LEFT_ONLY,
              FileStatus.RIGHT_ONLY, FileStatus.IDENTICAL)
@@ -840,7 +899,6 @@ class ScanOverlay(Vertical):
 
     def compose(self) -> ComposeResult:
         with Vertical(id='scan-box'):
-            yield LoadingIndicator()
             yield Static('⏳ Scanning…', id='scan-title')
             yield Static('', id='scan-bar')
             yield Static('', id='scan-detail')
@@ -949,27 +1007,35 @@ class DirRift(App):
         yield Static('Initialising…', id='summary_bar')
         yield Footer()
 
+    # ── theme ─────────────────────────────────────────────────────────────
+    def watch_dark(self, dark: bool) -> None:
+        """React to Textual dark/light toggle."""
+        set_theme('dark' if dark else 'light')
+        if self._all:
+            self._rebuild_table()
+            self._show_summary()
+
     def _info_bar_paths(self) -> str:
-        return f'[b]L:[/b] {self.left_dir}   [b]R:[/b] {self.right_dir}'
+        return f'{styled("L:", Sty.ACCENT)} {self.left_dir}   {styled("R:", Sty.ACCENT)} {self.right_dir}'
 
     def _info_bar_meta(self) -> str:
-        parts = [f'[dim]Hash algo: {self._algo}  {self._n_workers} threads[/dim]']
+        parts = [styled(f'Hash algo: {self._algo}  {self._n_workers} threads', Sty.MUTED)]
         if self._file_ops.dry_run:
-            parts.append('[red]DRY-RUN[/red]')
+            parts.append(styled('DRY-RUN', Sty.ERR))
         if self._same_fs:
-            parts.append('[blue]SAME-FS[/blue]')
+            parts.append(styled('SAME-FS', Sty.INFO))
         if self._excl_left or self._excl_right:
             excluded = self._excl_left or self._excl_right
-            parts.append(f'[yellow]OVERLAP (excluding {excluded.name}/)[/yellow]')
+            parts.append(styled(f'OVERLAP (excluding {excluded.name}/)', Sty.WARN))
         if self._cache:
-            parts.append(f'[green]CACHE ({len(self._cache):,})[/green]')
+            parts.append(styled(f'CACHE ({len(self._cache):,})', Sty.OK))
         if self._filter_pattern:
-            parts.append(f'[yellow]/{self._filter_pattern}/[/yellow]')
+            parts.append(styled(f'/{self._filter_pattern}/', Sty.WARN))
         sort_name = SORT_KEYS[self._sort_col][1]
         sort_arrow = '▼' if self._sort_rev else '▲'
-        parts.append(f'[dim]sort: {sort_name} {sort_arrow}[/dim]')
+        parts.append(styled(f'sort: {sort_name} {sort_arrow}', Sty.MUTED))
         if self._marked:
-            parts.append(f'[bold]{len(self._marked)} marked[/bold]')
+            parts.append(styled(f'{len(self._marked)} marked', Sty.ACCENT))
         return '   '.join(parts)
 
     def _refresh_info_bar(self) -> None:
@@ -1001,7 +1067,7 @@ class DirRift(App):
         cached = h // 2
         pct = int(h / total * 100)
         if rich:
-            return f'cache [green]✓{cached}[/green]/{pairs} pairs ({pct}%)'
+            return f'cache {styled(f"✓{cached}", Sty.OK)}/{pairs} pairs ({pct}%)'
         return f'cache ✓{cached}/{pairs} pairs ({pct}%)'
 
     # ── background scan ───────────────────────────────────────────────────
@@ -1078,9 +1144,8 @@ class DirRift(App):
         bar = '█' * (pct // 2) + '░' * (50 - pct // 2)
         cache_str = f'  {self._cache_stats()}' if self._cache else ''
         bar_text = f'[{bar}] {pct:3d}%  {done}/{total}{cache_str}'
-        self._set_summary(f'⚡ {bar_text}  [dim]{current}[/dim]')
-        self.query_one('#scan_overlay', ScanOverlay).set_phase( '⏳ Hashing in progress', bar_text,
-                                                                f'[dim]{current}[/dim]')
+        self._set_summary(f'⚡ {bar_text}  {styled(current, Sty.MUTED)}')
+        self.query_one('#scan_overlay', ScanOverlay).set_phase('⏳ Hashing in progress', bar_text, styled(current, Sty.MUTED))
 
     def _on_scan_complete(self, entries: list[FileEntry]) -> None:
         self._all = entries
@@ -1090,7 +1155,7 @@ class DirRift(App):
             err = self._cache.verify_integrity()
             if err:
                 dbg(f'CACHE INTEGRITY FAIL: {err}')
-                self._set_summary(f'[red]⚠ Cache modified externally: {err}[/red]')
+                self._set_summary(styled(f'⚠ Cache modified externally: {err}', Sty.ERR))
 
         self._hide_scan_overlay()
 
@@ -1112,17 +1177,22 @@ class DirRift(App):
         total = len(self._all)
         parts: list[str] = []
         if self._file_ops.dry_run:
-            parts.append('[red]DRY-RUN[/red]')
-        parts.append(f'[bold]{total:,}[/bold] files:')
-        parts.extend([f'[yellow]≠ {c[FileStatus.DIFFERENT]}[/yellow]',
-                      f'[cyan]← {c[FileStatus.LEFT_ONLY]}[/cyan]',
-                      f'[medium_purple]→ {c[FileStatus.RIGHT_ONLY]}[/medium_purple]',
-                      f'[dim]≡ {c[FileStatus.IDENTICAL]}[/dim]'])
+            parts.append(styled('DRY-RUN', Sty.ERR))
+        parts.append(f'{styled(f"{total:,}", Sty.ACCENT)} files:')
+        parts.extend([
+            styled(f'≠ {c[FileStatus.DIFFERENT]}', Sty.ST_DIFF),
+            styled(f'← {c[FileStatus.LEFT_ONLY]}', Sty.ST_LEFT),
+            styled(f'→ {c[FileStatus.RIGHT_ONLY]}', Sty.ST_RIGHT),
+            styled(f'≡ {c[FileStatus.IDENTICAL]}', Sty.ST_SAME),
+        ])
         parts.append(self._similarity_bar(c, total))
+        subset = self._subset_relation()
+        if subset:
+            parts.append(subset)
         if self._cache:
-            parts.append(f'[green]{self._cache_stats()}[/green]')
+            parts.append(styled(self._cache_stats(), Sty.OK))
         if cache_written:
-            parts.append(f'[green]+{cache_written} cached[/green]')
+            parts.append(styled(f'+{cache_written} cached', Sty.OK))
         self._set_summary('  '.join(parts))
 
     @staticmethod
@@ -1140,8 +1210,8 @@ class DirRift(App):
             else:
                 width = BAR_WIDTH - assigned  # last segment gets remainder
             if width > 0:
-                style, char = BAR_STYLES[status]
-                parts.append(f'[{style}]{char * width}[/{style}]')
+                role, char = BAR_STYLES[status]
+                parts.append(styled(char * width, role))
 
         pct = int(counts.get(FileStatus.IDENTICAL, 0) / total * 100) if total else 0
         return ''.join(parts) + f' {pct}%≡'
@@ -1195,7 +1265,7 @@ class DirRift(App):
 
     @staticmethod
     def _entry_row(entry: FileEntry, marked: bool = False) -> tuple[Text, ...]:
-        s = STATUS_STYLE[entry.status]
+        s = sty(STATUS_STYLE[entry.status])
         if marked:
             s += ' reverse'
         mark = '▸' if marked else ' '
@@ -1213,11 +1283,12 @@ class DirRift(App):
             indent = '  ' * item.depth
             icon = '▶' if item.rel_path in self._collapsed else '▼'
             summary = self._dir_summary_text(item.counts)
-            return (Text(summary, style='bold'),
-                    Text(f'{indent}{icon} {item.name}/', style='bold'),
+            bold = sty(Sty.ACCENT)
+            return (Text(summary, style=bold),
+                    Text(f'{indent}{icon} {item.name}/', style=bold),
                     Text(''), Text(''), Text(''), Text(''))
         else:  # file
-            s = STATUS_STYLE[item.status]
+            s = sty(STATUS_STYLE[item.status])
             if marked:
                 s += ' reverse'
             mark = '▸' if marked else ' '
@@ -1585,15 +1656,15 @@ class DirRift(App):
                 dbg(f'resolve fail: {src} → {dst}: {exc}')
         self._marked.clear()
         self._rebuild_table()
-        msg = f'[green]✓ Resolved {ok} → {keep.label}[/green]'
+
+        msg = styled(f'✓ {ok} {verb_past}', Sty.OK)
         if stale:
-            msg += f'  [yellow]⚠ {stale} changed[/yellow]'
+            msg += '  ' + styled(f'⚠ {stale} changed — skipped', Sty.WARN)
         if fail:
-            msg += f'  [red]✗ {fail} failed[/red]'
+            msg += '  ' + styled(f'✗ {fail} failed', Sty.ERR)
         self._set_summary(msg)
         if errors:
-            self.push_screen(ConfirmScreen(f'{fail} operation(s) failed', '\n'.join(errors[:20]),
-                                           action='OK'))
+            self.push_screen(ConfirmScreen(f'{fail} operation(s) failed', '\n'.join(errors[:20]), action='OK'))
 
     # ── on_success helpers (main thread only) ─────────────────────────────
 
@@ -1648,7 +1719,7 @@ class DirRift(App):
                 copyable.append((e, e.right_path, self.left_dir / e.rel_path))
         if not copyable:
             if any(e.status == FileStatus.DIFFERENT for e in targets):
-                self._set_summary('[yellow]both sides differ — use < or > to resolve[/yellow]')
+                self._set_summary(styled('both sides differ — use < or > to resolve', Sty.WARN))
             return
         self._confirm_copy(copyable)
 

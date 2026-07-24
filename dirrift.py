@@ -1381,6 +1381,20 @@ class DirRift(App):
             t.move_cursor(row=min(cursor_row, len(self._visible) - 1))
         self._refresh_info_bar()
 
+    def _subset_relation(self) -> str | None:
+        """Detect when one tree is a perfect subset of the other."""
+        c = Counter(e.status for e in self._all)
+        if c[FileStatus.DIFFERENT]:
+            return None  # any diff breaks subset relation
+        left_only, right_only = c[FileStatus.LEFT_ONLY], c[FileStatus.RIGHT_ONLY]
+        if not left_only and not right_only:
+            return styled('≡ IDENTICAL TREES', Sty.OK)
+        if not left_only:
+            return styled(f'L ⊆ R  (left is a subset, {right_only} extra in right)', Sty.ST_RIGHT)
+        if not right_only:
+            return styled(f'R ⊆ L  (right is a subset, {left_only} extra in left)', Sty.ST_LEFT)
+        return None
+
     def _sort_visible(self) -> None:
         """Sort self._visible according to current sort column and direction."""
         if self._view_mode is ViewMode.TREE:

@@ -1,4 +1,24 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Charly Rousseau <charly.rousseau@icm-institute.org>
+# All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This file is part of dirrift.
+# Original author: Charly Rousseau (https://github.com/crousseau)
+# Repository: https://gitlab.com/icm-institute/renier/public/dirrift
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """dirrift — parallel binary folder diff TUI.
 
 Compare two directory trees side-by-side with parallel checksumming.
@@ -71,6 +91,10 @@ from textual.containers import Horizontal, Vertical, ScrollableContainer
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Label, Static, Input, LoadingIndicator, ListView, \
     ListItem
+
+__version__   = '0.1.0'
+__author__    = 'Charly Rousseau <charly.rousseau@icm-institute.org>'
+__copyright__ = 'Copyright (c) 2026 Charly Rousseau'
 
 # ── constants ────────────────────────────────────────────────────────────────
 SIZE_UNITS      = ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB')

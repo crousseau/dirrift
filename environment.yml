@@ -1,0 +1,10 @@
+name: dirrift_env
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.11
+  - pandas
+  - polars
+  - pyarrow
+  - textual>=0.52.0       # TUI framework
+  - python-xxhash>=3.0    # fast hashing (xxh64, ~3x faster than md5)

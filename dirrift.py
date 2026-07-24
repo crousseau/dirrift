@@ -55,7 +55,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import Enum, auto
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -301,6 +302,18 @@ class DirNode:
     @property
     def name(self) -> str:
         return self.rel_path.rsplit('/', 1)[-1] if '/' in self.rel_path else self.rel_path
+
+
+@dataclass
+class BatchTask:
+    """One unit of work for _run_batch.  execute() does I/O; on_success() mutates the entry."""
+    entry:       FileEntry
+    check_path:  Path
+    check_size:  int | None
+    check_mtime: float | None
+    execute:     Callable[[], None]
+    on_success:  Callable[[], None]
+    label:       str = ''
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -842,7 +855,7 @@ class ConfirmScreen(ModalScreen):
     Button     { margin-left: 2; }
     '''
 
-    def __init__(self, title: str, detail: str = '', action: str = 'Confirm', paths: list[Path] | None = None) -> None:
+    def __init__(self, title: str, detail: str = '', action: str = 'Confirm', paths: list[str] | None = None) -> None:
         super().__init__()
         self._title = title
         self._detail = detail
@@ -928,24 +941,10 @@ class InputModal(ModalScreen[str]):
 class ScanOverlay(Vertical):
     """Semi-transparent overlay shown during scanning."""
     DEFAULT_CSS = '''
-    ScanOverlay {
-        display: none;
-        width: 100%;
-        height: 100%;
-        layer: overlay;
-        align: center middle;
-        background: $surface 80%;
-    }
-    #scan-box {
-        width: auto;
-        min-width: 70;
-        max-width: 90%;
-        height: auto;
-        border: round $accent;
-        background: $surface;
-        padding: 1 3;
-        align: center middle;
-    }
+    ScanOverlay {display: none; width: 100%; height: 100%; layer: overlay; align: center middle;
+                 background: $surface 80%;}
+    #scan-box {width: auto; min-width: 70; max-width: 90%; height: auto;
+               border: round $accent; background: $surface; padding: 1 3; align: center middle;}
     #scan-title   { text-align: center; width: 100%; margin-bottom: 1; text-style: bold; color: $text; }
     #scan-bar     { text-align: center; width: 100%; color: $text; }
     #scan-detail  { text-align: center; width: 100%; color: $text-muted; }
@@ -1718,77 +1717,77 @@ class DirRift(App):
         self._cancel.set()  # signal threads to stop
         self.exit()  # Textual restores terminal properly
 
-    def _format_transfers(self, items: list[tuple[FileEntry, Path, Path]]) -> list[str]:
-        return [f'{src}  →  {dst}' for _, src, dst in items]
+    # ══════════════════════════════════════════════════════════════════════
+    #  PARALLEL BATCH FRAMEWORK — replaces the three _do_*_batch methods
+    # ══════════════════════════════════════════════════════════════════════
 
-    # ── resolve (overwrite one side) ──────────────────────────────────────
-    def action_resolve_left(self) -> None:
-        """Keep LEFT version — overwrite right with left."""
-        self._request_resolve(Side.LEFT)
+    @work(thread=True, exclusive=True, group='batch')
+    def _run_batch(self, tasks: list[BatchTask], op_name: str, verb_past: str) -> None:
+        """Execute *tasks* in parallel with progress overlay.
 
-    def action_resolve_right(self) -> None:
-        """Keep RIGHT version — overwrite left with right."""
-        self._request_resolve(Side.RIGHT)
-
-    def _request_resolve(self, keep: Side) -> None:
-        """Overwrite the other side with *keep* side's version."""
-        if self._file_ops.dry_run:
-            self._set_summary('[yellow]dry-run mode — resolve disabled[/yellow]')
+        I/O (preflight + execute) runs in worker threads.
+        State mutations (on_success) are collected and applied on the main thread.
+        """
+        if not tasks:
             return
-        targets = self._get_action_target_entries()
-        resolvable: list[tuple[FileEntry, Path, Path]] = []
-        for e in targets:
-            if e.status != FileStatus.DIFFERENT:
-                continue
-            if keep is Side.LEFT and e.left_path and e.right_path:
-                resolvable.append((e, e.left_path, e.right_path))
-            elif keep is Side.RIGHT and e.right_path and e.left_path:
-                resolvable.append((e, e.right_path, e.left_path))
-        if not resolvable:
-            return
-        self._confirm_resolve(resolvable, keep)
+        total = len(tasks)
+        self.call_from_thread(self._show_scan_overlay, f'⏳ {op_name} {total} file(s)…')
 
-    def _confirm_resolve(self, items: list[tuple[FileEntry, Path, Path]], keep: Side) -> None:
-        lose = Side.RIGHT if keep is Side.LEFT else Side.LEFT
-        paths = self._format_transfers(items)
-        self.push_screen(ConfirmScreen(f'Keep [bold]{keep.label}[/bold], overwrite {lose.label} ({len(paths)} file(s))?',
-                                       action='Overwrite', paths=paths),
-                         callback=lambda ok: ok and self._do_resolve_batch(items, keep))
+        done_count, lock = [0], threading.Lock()
+        STALE = '\x00stale:'
 
-    def _do_resolve_batch(self, items: list[tuple[FileEntry, Path, Path]], keep: Side) -> None:
-        ok, fail, stale = 0, 0, 0
-        errors: list[str] = []
-        for entry, src, dst in items:
-            # audit: verify paths still match the entry
-            if keep is Side.LEFT:
-                assert src == entry.left_path, f'src mismatch: {src} != {entry.left_path}'
-                assert dst == entry.right_path, f'dst mismatch: {dst} != {entry.right_path}'
-            else:
-                assert src == entry.right_path, f'src mismatch: {src} != {entry.right_path}'
-                assert dst == entry.left_path, f'dst mismatch: {dst} != {entry.left_path}'
-            dbg(f'resolve: {src} → {dst}  (keep {keep.label})')
-            
-            src_size = entry.left_size if keep is Side.LEFT else entry.right_size
-            src_mtime = entry.left_mtime if keep is Side.LEFT else entry.right_mtime
-            err = self._file_ops.preflight(src, src_size, src_mtime)
+        def _worker(idx_task: tuple[int, BatchTask]) -> tuple[int, bool, str | None]:
+            idx, task = idx_task
+            err = self._file_ops.preflight(task.check_path, task.check_size, task.check_mtime)
             if err:
-                stale += 1
-                continue
+                return idx, False, f'{STALE}{err}'
             try:
-                self._file_ops.copy(src, dst, verify_hash=self._algo)
-                if keep is Side.LEFT:
-                    entry.right_size = entry.left_size
-                    entry.right_mtime = entry.left_mtime
-                else:
-                    entry.left_size = entry.right_size
-                    entry.left_mtime = entry.right_mtime
-                entry.status = FileStatus.IDENTICAL
-                ok += 1
+                task.execute()
+                return idx, True, None
             except (OSError, RuntimeError) as exc:
+                dbg(f'{op_name} fail: {task.label}: {exc}')
+                return idx, False, f'{task.label}: {exc}'
+
+        def _wrapped(idx_task: tuple[int, BatchTask]) -> tuple[int, bool, str | None]:
+            result = _worker(idx_task)
+            with lock:
+                done_count[0] += 1
+                n = done_count[0]
+            self.call_from_thread(self._show_batch_progress, n, total, op_name, idx_task[1].label)
+            return result
+
+        with ThreadPoolExecutor(max_workers=self._n_workers) as pool:
+            results = list(pool.map(_wrapped, enumerate(tasks)))
+
+        self.call_from_thread(self._finish_batch, tasks, results, verb_past)
+
+    def _show_batch_progress(self, done: int, total: int, op_name: str, current: str) -> None:
+        pct = int(done / total * 100) if total else 100
+        bar = '█' * (pct // 2) + '░' * (50 - pct // 2)
+        bar_text = f'[{bar}] {pct:3d}%  {done}/{total}'
+        self.query_one('#scan_overlay', ScanOverlay).set_phase(
+            f'⏳ {op_name}…', bar_text, styled(current, Sty.MUTED))
+
+    def _finish_batch(self, tasks: list[BatchTask],
+                      results: list[tuple[int, bool, str | None]], verb_past: str) -> None:
+        """Apply on_success callbacks & show summary (main thread only)."""
+        ok = fail = stale = 0
+        errors: list[str] = []
+        for (_, success, error), task in zip(results, tasks):
+            if success:
+                task.on_success()
+                ok += 1
+            elif error and error.startswith('\x00stale:'):
+                stale += 1
+            else:
                 fail += 1
-                errors.append(f'{dst.name}: {exc}')
-                dbg(f'resolve fail: {src} → {dst}: {exc}')
+                if error:
+                    errors.append(error)
+
+        # prune entries where both sides are now gone
+        self._all = [e for e in self._all if e.left_path is not None or e.right_path is not None]
         self._marked.clear()
+        self._hide_scan_overlay()
         self._rebuild_table()
 
         msg = styled(f'✓ {ok} {verb_past}', Sty.OK)
@@ -1802,6 +1801,25 @@ class DirRift(App):
 
     # ── on_success helpers (main thread only) ─────────────────────────────
 
+    def _clear_side(self, entry: FileEntry, side: Side) -> None:
+        """Null out the deleted side and recompute file status."""
+        entry.set_side(side, path=None, size=None, mtime=None)
+        if entry.left_path:
+            entry.status = FileStatus.LEFT_ONLY
+        elif entry.right_path:
+            entry.status = FileStatus.RIGHT_ONLY
+
+    def _copy_on_success(self, entry: FileEntry, dst: Path, src_side: Side) -> None:
+        """After successful copy: fill the missing side from the source side."""
+        dst_side = Side.RIGHT if src_side is Side.LEFT else Side.LEFT
+        entry.set_side(dst_side, path=dst, size=entry.side_size(src_side), mtime=entry.side_mtime(src_side))
+        entry.status = FileStatus.IDENTICAL
+
+    def _resolve_on_success(self, entry: FileEntry, keep: Side) -> None:
+        """After successful resolve: equalise both sides from *keep*."""
+        lose = Side.RIGHT if keep is Side.LEFT else Side.LEFT
+        entry.set_side(lose, size=entry.side_size(keep), mtime=entry.side_mtime(keep))
+        entry.status = FileStatus.IDENTICAL
 
     def _keep_both_on_success(self, entry: FileEntry) -> None:
         """Replace one DIFFERENT entry with two IDENTICAL entries."""
@@ -1838,6 +1856,33 @@ class DirRift(App):
             return True
         return False
 
+    # ── delete ────────────────────────────────────────────────────────────
+    def action_del_left(self) -> None:
+        self._request_delete(Side.LEFT)
+
+    def action_del_right(self) -> None:
+        self._request_delete(Side.RIGHT)
+
+    def _request_delete(self, side: Side) -> None:
+        if self._guard_dry_run('deletion'):
+            return
+        targets = self._get_action_target_entries()
+        deletable = [(e, p) for e in targets if (p := e.side_path(side)) is not None]
+        if not deletable:
+            return
+        paths = [str(p) for _, p in deletable]
+        title = f'Permanently delete {len(paths)} file(s) from {styled(side.label, Sty.ACCENT)}?'
+        self.push_screen(ConfirmScreen(title, action='Delete', paths=paths),
+                         callback=lambda ok: ok and self._do_delete(deletable, side))
+
+    def _do_delete(self, items: list[tuple[FileEntry, Path]], side: Side) -> None:
+        tasks = [BatchTask(
+            entry=e, check_path=p, check_size=e.side_size(side), check_mtime=e.side_mtime(side),
+            execute=partial(self._file_ops.delete, p),
+            on_success=partial(self._clear_side, e, side),
+            label=p.name,
+        ) for e, p in items]
+        self._run_batch(tasks, f'Deleting from {side.label}', 'deleted')
 
     # ── copy missing ──────────────────────────────────────────────────────
     def action_copy_missing(self) -> None:
@@ -1845,64 +1890,29 @@ class DirRift(App):
         if self._guard_dry_run('copy'):
             return
         targets = self._get_action_target_entries()
-        copyable: list[tuple[FileEntry, Path, Path]] = []
+        copyable: list[tuple[FileEntry, Path, Path, Side]] = []
         for e in targets:
             if e.status == FileStatus.LEFT_ONLY and e.left_path:
-                copyable.append((e, e.left_path, self.right_dir / e.rel_path))
+                copyable.append((e, e.left_path, self.right_dir / e.rel_path, Side.LEFT))
             elif e.status == FileStatus.RIGHT_ONLY and e.right_path:
-                copyable.append((e, e.right_path, self.left_dir / e.rel_path))
+                copyable.append((e, e.right_path, self.left_dir / e.rel_path, Side.RIGHT))
         if not copyable:
             if any(e.status == FileStatus.DIFFERENT for e in targets):
                 self._set_summary(styled('both sides differ — use < or > to resolve', Sty.WARN))
             return
-        self._confirm_copy(copyable)
-
-    def _confirm_copy(self, items: list[tuple[FileEntry, Path, Path]]) -> None:
-        paths = self._format_transfers(items)
+        transfer_items = [(e, src, dst) for e, src, dst, _ in copyable]
+        paths = self._format_transfers(transfer_items)
         self.push_screen(ConfirmScreen(f'Copy {len(paths)} file(s) to missing side?', action='Copy', paths=paths),
-                         callback=lambda ok: ok and self._do_copy_batch(items))
+                         callback=lambda ok: ok and self._do_copy(copyable))
 
-    def _do_copy_batch(self, items: list[tuple[FileEntry, Path, Path]]) -> None:
-        """Execute one or more copy operations."""
-        ok, fail, stale = 0, 0, 0
-        errors: list[str] = []
-        for entry, src, dst in items:
-            src_size  = entry.left_size  if entry.status == FileStatus.LEFT_ONLY else entry.right_size
-            src_mtime = entry.left_mtime if entry.status == FileStatus.LEFT_ONLY else entry.right_mtime
-            err = self._file_ops.preflight(src, src_size, src_mtime)
-            if err:
-                stale += 1
-                continue
-            try:
-                self._file_ops.copy(src, dst, verify_hash=self._algo)
-                if entry.status == FileStatus.LEFT_ONLY:
-                    entry.right_path  = dst
-                    entry.right_size  = entry.left_size
-                    entry.right_mtime = entry.left_mtime
-                else:
-                    entry.left_path  = dst
-                    entry.left_size  = entry.right_size
-                    entry.left_mtime = entry.right_mtime
-                entry.status = FileStatus.IDENTICAL
-                ok += 1
-            except (OSError, RuntimeError) as exc:
-                fail += 1
-                errors.append(f'{dst.name}: {exc}')
-                dbg(f'copy fail: {src} → {dst}: {exc}')
-        self._marked.clear()
-        self._rebuild_table()
-        msg = f'[green]✓ Copied {ok}[/green]'
-        if stale:
-            msg += f'  [yellow]⚠ {stale} changed — skipped[/yellow]'
-        if fail:
-            msg += f'  [red]✗ {fail} failed[/red]'
-        self._set_summary(msg)
-        if errors:
-            self.push_screen(ConfirmScreen(f'{fail} copy(s) failed', '\n'.join(errors[:20]), action='OK'))
-
-    # ── deletion to FileOps ────────────────────────────────────────────────────
-    def action_del_left(self) -> None:
-        self._request_delete(Side.LEFT)
+    def _do_copy(self, items: list[tuple[FileEntry, Path, Path, Side]]) -> None:
+        tasks = [BatchTask(
+            entry=e, check_path=src, check_size=e.side_size(src_side), check_mtime=e.side_mtime(src_side),
+            execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo),
+            on_success=partial(self._copy_on_success, e, dst, src_side),
+            label=src.name,
+        ) for e, src, dst, src_side in items]
+        self._run_batch(tasks, 'Copying', 'copied')
 
     # Display diffs
 
@@ -1961,6 +1971,42 @@ class DirRift(App):
             self._set_summary(styled(f'launch failed: {exc}', Sty.ERR))
 
     # ── resolve (overwrite one side or keep both) ──────────────────────────────────────
+    def action_resolve_left(self) -> None:
+        """Keep LEFT version — overwrite right with left."""
+        self._request_resolve(Side.LEFT)
+
+    def action_resolve_right(self) -> None:
+        """Keep RIGHT version — overwrite left with right."""
+        self._request_resolve(Side.RIGHT)
+
+    def _request_resolve(self, keep: Side) -> None:
+        """Overwrite the other side with *keep* side's version."""
+        if self._guard_dry_run('resolve'):
+            return
+        lose = Side.RIGHT if keep is Side.LEFT else Side.LEFT
+        targets = self._get_action_target_entries()
+        resolvable: list[tuple[FileEntry, Path, Path]] = []
+        for e in targets:
+            if e.status != FileStatus.DIFFERENT:
+                continue
+            src, dst = e.side_path(keep), e.side_path(lose)
+            if src and dst:
+                resolvable.append((e, src, dst))
+        if not resolvable:
+            return
+        paths = self._format_transfers(resolvable)
+        title = f'Keep {styled(keep.label, Sty.ACCENT)}, overwrite {lose.label} ({len(paths)} file(s))?'
+        self.push_screen(ConfirmScreen(title, action='Overwrite', paths=paths),
+                         callback=lambda ok: ok and self._do_resolve(resolvable, keep))
+
+    def _do_resolve(self, items: list[tuple[FileEntry, Path, Path]], keep: Side) -> None:
+        tasks = [BatchTask(
+            entry=e, check_path=src, check_size=e.side_size(keep), check_mtime=e.side_mtime(keep),
+            execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo),
+            on_success=partial(self._resolve_on_success, e, keep),
+            label=src.name,
+        ) for e, src, dst in items]
+        self._run_batch(tasks, f'Resolving → {keep.label}', f'resolved → {keep.label}')
 
     def action_keep_both(self) -> None:
         """Park conflicts: suffix with LEFT/RIGHT, copy both to both sides."""

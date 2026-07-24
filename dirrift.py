@@ -40,11 +40,14 @@ Keys  (see also: ? in-app):
 from __future__ import annotations
 
 import argparse
+import difflib
 import functools
 import hashlib
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 import threading
 from collections import Counter
@@ -57,6 +60,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import polars as pl
+from rich.syntax import Syntax
 
 from rich.text import Text
 from textual import on, work
@@ -64,7 +68,8 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, ScrollableContainer
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, Header, Label, Static, Input, LoadingIndicator
+from textual.widgets import Button, DataTable, Footer, Header, Label, Static, Input, LoadingIndicator, ListView, \
+    ListItem
 
 # ── constants ────────────────────────────────────────────────────────────────
 SIZE_UNITS      = ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB')
@@ -140,6 +145,16 @@ def _pygments_theme(app: App) -> str:
     return _TEXTUAL_TO_PYGMENTS.get(name, _PYGMENTS_FALLBACK)
 
 #############
+
+
+def _builtin_diff(left: Path, right: Path) -> str:
+    """Unified diff using stdlib — no external tools needed."""
+    try:
+        l_lines = left.read_text(errors='replace').splitlines(keepends=True)
+        r_lines = right.read_text(errors='replace').splitlines(keepends=True)
+        return ''.join(difflib.unified_diff(l_lines, r_lines, fromfile=str(left), tofile=str(right)))
+    except OSError as e:
+        return f'read error: {e}'
 
 
 # ── hash algorithm registry ─────────────────────────────────────────────────
@@ -224,6 +239,11 @@ TREE_COLUMNS = [
     ('Status', 20),
 ]
 
+DIFF_TOOL_ENV        = 'DIRRIFT_DIFF'
+DIFF_TOOL_CANDIDATES = ('delta', 'meld', 'code --diff', 'nvim -d', 'vimdiff', 'diff')
+_GUI_PROGS = frozenset({'meld', 'kdiff3', 'bcompare', 'code', 'codium', 'opendiff', 'winmerge', 'p4merge'})
+_TUI_PROGS = frozenset({'delta', 'vimdiff', 'nvim', 'vim', 'nvi'})
+
 
 @dataclass
 class FileEntry:
@@ -236,6 +256,26 @@ class FileEntry:
     right_size:  int | None   = None
     left_mtime:  float | None = None
     right_mtime: float | None = None
+
+    def side_path(self, side: Side) -> Path | None:
+        return self.left_path if side is Side.LEFT else self.right_path
+
+    def side_size(self, side: Side) -> int | None:
+        return self.left_size if side is Side.LEFT else self.right_size
+
+    def side_mtime(self, side: Side) -> float | None:
+        return self.left_mtime if side is Side.LEFT else self.right_mtime
+
+    def set_side(self, side: Side, *, path: Path | None = ..., size: int | None = ..., mtime: float | None = ...):
+        """Set one side's fields.  Pass only what you want to change (... = keep)."""
+        if side is Side.LEFT:
+            if path is not ...: self.left_path = path
+            if size is not ...: self.left_size = size
+            if mtime is not ...: self.left_mtime = mtime
+        else:
+            if path is not ...: self.right_path = path
+            if size is not ...: self.right_size = size
+            if mtime is not ...: self.right_mtime = mtime
 
     @classmethod
     def from_scan(cls, rel: str, status: FileStatus,
@@ -544,6 +584,21 @@ def _hash_one(sf: ScannedFile, algo: str, chunk: int, cache: HashCache | None) -
     if cache and not digest.startswith('\x00'):
         cache.record(sf.path, digest, sf.size, sf.mtime_ns)
     return digest
+
+# ── Show diffs ─────────────────────────────────────────────────────
+
+def find_diff_tool() -> str | None:
+    """First: env var.  Then: first available candidate."""
+    tool = os.environ.get(DIFF_TOOL_ENV)
+    if tool:
+        return tool
+    for t in DIFF_TOOL_CANDIDATES:
+        if shutil.which(t.split()[0]):
+            return t
+    return None
+
+def available_diff_tools() -> list[str]:
+    return [t for t in DIFF_TOOL_CANDIDATES if shutil.which(t.split()[0])]
 
 
 # ── directory scanning (read-only) ───────────────────────────────────────────
@@ -910,6 +965,84 @@ class ScanOverlay(Vertical):
         self.query_one('#scan-detail', Static).update(detail)
 
 
+class DiffToolScreen(ModalScreen[str | None]):
+    """Pick or type a diff tool, then launch it against two files."""
+    BINDINGS = [Binding('escape', 'action_cancel', 'Cancel')]
+    DEFAULT_CSS = '''
+    DiffToolScreen { align: center middle; }
+    #dt-dialog { background: $surface; border: round $accent; padding: 1 3; width: 70; height: auto; }
+    #dt-list   { height: auto; max-height: 8; border: solid $primary-darken-2; margin: 1 0; }
+    #buttons   { align-horizontal: right; margin-top: 1; }
+    Button     { margin-left: 2; }
+    '''
+
+    def __init__(self, left: Path, right: Path) -> None:
+        super().__init__()
+        self._left  = left
+        self._right = right
+        self._auto  = find_diff_tool()
+        self._tools = available_diff_tools()
+
+    def compose(self) -> ComposeResult:
+        auto_label = f'auto: {self._auto}' if self._auto else 'auto (none found)'
+        with Vertical(id='dt-dialog'):
+            yield Static(f'{styled("Diff:", Sty.ACCENT)} {self._left.name}  ↔  {self._right.name}')
+            yield Input(value=self._auto or '', placeholder='diff command…', id='dt-input')
+            if self._tools:
+                yield Static(styled('Available tools (click to select):', Sty.MUTED))
+                yield ListView(ListItem(Label(auto_label), name=self._auto or ''),
+                               *[ListItem(Label(t), name=t) for t in self._tools],
+                               id='dt-list')
+            with Horizontal(id='buttons'):
+                yield Button('Cancel', id='cancel', variant='default')
+                yield Button('Launch', id='launch', variant='primary')
+
+    def on_mount(self) -> None:
+        self.query_one('#dt-input', Input).focus()
+
+    @on(ListView.Selected, '#dt-list')
+    @on(ListView.Highlighted, '#dt-list')
+    def _pick(self, event: ListView.Selected | ListView.Highlighted) -> None:
+        """Update input as list cursor moves; either arrow keys or click."""
+        if event.item is None:
+            return
+        self.query_one('#dt-input', Input).value = event.item.name or ''
+    @on(Button.Pressed, '#launch')
+    def _launch(self) -> None:
+        self.dismiss(self.query_one('#dt-input', Input).value.strip() or None)
+
+    @on(Button.Pressed, '#cancel')
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class DiffOutputScreen(ModalScreen):
+    """Scrollable syntax-highlighted diff output."""
+    BINDINGS = [Binding('q', 'dismiss', 'Close'), Binding('escape', 'dismiss', 'Close')]
+    DEFAULT_CSS = '''
+    DiffOutputScreen { align: center middle; }
+    #diff-outer  { width: 95%; height: 85vh; border: round $accent; background: $surface; padding: 0 1; }
+    #diff-scroll { height: 1fr; }
+    '''
+
+    def __init__(self, content: str, left: Path, right: Path) -> None:
+        super().__init__()
+        self._content = content
+        self._left    = left
+        self._right   = right
+
+    def compose(self) -> ComposeResult:
+        n_lines = self._content.count('\n')
+        header  = (f'{styled(self._left.name, Sty.ST_LEFT)}  ↔  {styled(self._right.name, Sty.ST_RIGHT)}'
+                   f'  {styled(f"{n_lines} lines", Sty.MUTED)}')
+        syntax = Syntax(self._content, 'diff', theme=_pygments_theme(self.app), line_numbers=True, word_wrap=False)
+        with Vertical(id='diff-outer'):
+            yield Static(header)
+            with ScrollableContainer(id='diff-scroll'):
+                yield Static(syntax)
+            yield Static(styled('[q] close', Sty.MUTED))
+
+
 # ── TUI — main app ──────────────────────────────────────────────────────────
 class DirRift(App):
     """Textual app for parallel folder comparison with optional deletion.
@@ -935,6 +1068,7 @@ class DirRift(App):
         Binding('less_than_sign',    'resolve_right',       '←Overwrite'),
         Binding('greater_than_sign', 'resolve_left',        '→Overwrite'),
         Binding('b',                 'keep_both',           'Keep Both'),
+        Binding('o',                 'open_diff',           'Diff'),
         Binding('i',                 'toggle_same',         'Show/Hide ≡'),
         Binding('slash',             'search',              'Search'),
         Binding('f',                 'filter',              'Filter'),
@@ -1770,69 +1904,62 @@ class DirRift(App):
     def action_del_left(self) -> None:
         self._request_delete(Side.LEFT)
 
-    def action_del_right(self) -> None:
-        self._request_delete(Side.RIGHT)
+    # Display diffs
 
-    def _request_delete(self, side: Side) -> None:
-        if self._file_ops.dry_run:
-            self._set_summary('[yellow]dry-run mode — deletion disabled[/yellow]')
+    def action_open_diff(self) -> None:
+        e = self._selected()
+        if e is None or e.status != FileStatus.DIFFERENT:
+            self._set_summary(styled('select a DIFFERENT file to open in diff tool', Sty.WARN))
             return
-        targets = self._get_action_target_entries()
-        deletable = [(e, e.left_path if side is Side.LEFT else e.right_path) for e in targets]
-        deletable = [(e, p) for e, p in deletable if p is not None]
-        if not deletable:
+        left, right = e.left_path, e.right_path  # capture before dismiss
+        self.push_screen(DiffToolScreen(left, right),
+                         lambda cmd: cmd and self._launch_diff(cmd, left, right))
+
+    def _launch_diff(self, cmd: str, left: Path, right: Path) -> None:
+        if not left or not right:
+            self._set_summary(styled('both sides needed for diff', Sty.WARN))
             return
-        self._confirm_delete(deletable, side)
+        for p in (left, right):
+            if not p.exists():
+                self._set_summary(styled(f'file gone: {p.name}', Sty.ERR))
+                return
 
-    def _confirm_delete(self, items: list[tuple[FileEntry, Path]], side: Side) -> None:
-        paths = [p for _, p in items]
-        title = f'Permanently delete {len(paths)} file(s) from [bold]{side.label}[/bold]?'
-        self.push_screen(ConfirmScreen(title, action='Delete', paths=paths),
-                         callback=lambda ok: ok and self._do_delete_batch(items, side))
+        argv = shlex.split(cmd) + [str(left), str(right)]
+        prog = Path(argv[0]).stem
 
-    def _do_delete_batch(self, items: list[tuple[FileEntry, Path]], side: Side) -> None:
-        """Execute one or more delete operations."""
-        ok, fail, stale = 0, 0, 0
-        errors: list[str] = []
-        for entry, path in items:
-            size  = entry.left_size  if side is Side.LEFT else entry.right_size
-            mtime = entry.left_mtime if side is Side.LEFT else entry.right_mtime
-            err = self._file_ops.preflight(path, size, mtime)
-            if err:
-                stale += 1
-                continue
-            try:
-                self._file_ops.delete(path)
-                self._clear_side(entry, side)
-                ok += 1
-            except (OSError, RuntimeError) as exc:
-                fail += 1
-                errors.append(f'{path.name}: {exc}')
-                dbg(f'delete fail: {path}: {exc}')
-        self._marked.clear()
-        self._rebuild_table()
-        msg = f'[green]✓ Deleted {ok}[/green]'
-        if stale:
-            msg += f'  [yellow]⚠ {stale} changed[/yellow]'
-        if fail:
-            msg += f'  [red]✗ {fail} failed[/red]'
-        self._set_summary(msg)
-        if errors:
-            self.push_screen(ConfirmScreen(f'{fail} deletion(s) failed', '\n'.join(errors[:20]), action='OK'))
+        try:
+            if prog in _TUI_PROGS:     # give back the terminal, run in foreground, resume TUI after
+                with self.suspend():
+                    subprocess.run(argv)
 
-    def _clear_side(self, entry: FileEntry, side: Side) -> None:
-        """Null out the deleted side and recompute file status."""
-        if side is Side.LEFT:
-            entry.left_path, entry.left_size, entry.left_mtime = None, None, None
-        else:
-            entry.right_path, entry.right_size, entry.right_mtime = None, None, None
+            elif prog in _GUI_PROGS:   # launch detached, poll briefly to catch early death
+                proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                try:
+                    proc.wait(timeout=1.5)  # exited already → probably an error
+                    if proc.returncode:
+                        err = proc.stderr.read().decode(errors='replace').strip()
+                        hint = '  (try: xhost +local:)' if 'Authorization' in err else ''
+                        self._set_summary(styled(f'{prog} failed ({proc.returncode}): {err[:120]}{hint}', Sty.ERR))
+                        return
+                except subprocess.TimeoutExpired:
+                    pass  # still running → GUI opened fine
+                self._set_summary(styled(f'Opened in {prog}', Sty.OK))
 
-        if entry.left_path:
-            entry.status = FileStatus.LEFT_ONLY
-        elif entry.right_path:
-            entry.status = FileStatus.RIGHT_ONLY
-        else:
-            self._all.remove(entry)
+            else:                      # CLI tools: capture output and show in scrollable dialog
+                if prog == 'diff':  # optimise output
+                    content = _builtin_diff(left, right)
+                else:
+                    r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+                    content = r.stdout or r.stderr or '(no output)'
+                self.push_screen(DiffOutputScreen(content, left, right))
+
+        except FileNotFoundError:
+            self._set_summary(styled(f'command not found: {argv[0]}', Sty.ERR))
+        except subprocess.TimeoutExpired:
+            self._set_summary(styled(f'{prog} timed out (30s)', Sty.WARN))
+        except OSError as exc:
+            self._set_summary(styled(f'launch failed: {exc}', Sty.ERR))
+
     # ── resolve (overwrite one side or keep both) ──────────────────────────────────────
 
     def action_keep_both(self) -> None:

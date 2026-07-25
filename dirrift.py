@@ -66,11 +66,9 @@ __author__    = 'Charly Rousseau <charly.rousseau@icm-institute.org>'
 __copyright__ = 'Copyright (c) 2026 Charly Rousseau'
 
 import argparse
-import functools
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import threading
@@ -92,104 +90,13 @@ from textual.widgets import Button, DataTable, Footer, Header, Label, Static, In
     ListItem
 
 from file_diffs import builtin_diff, find_diff_tool, available_diff_tools, _GUI_PROGS, _TUI_PROGS
+from file_ops import FileOps
 from hashing import make_hasher, hash_file, _hash_and_update, HashCache
 from model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, CACHE_COLUMNS, COL_KEYS, ViewMode, Side,
                    ScannedFile,  FileStatus, STATUS_STYLE, STATUS_ICON, STATUS_ORDER, SORT_KEYS, BAR_WIDTH,
                    BAR_STYLES, BAR_ORDER, FileEntry, DirNode, BatchTask)
 from styling import Sty, set_theme, sty, styled, pygments_theme
 from utils import fmt_size, fmt_mtime, resolve_workers, on_device, dbg
-
-
-def _mutates(fn):
-    """Decorator for FileOps methods that modify disk. Gates on dry_run."""
-    @functools.wraps(fn)
-    def wrapper(self, *args, **kwargs):
-        if self._dry_run:
-            raise RuntimeError(f'dry-run mode — {fn.__name__} disabled')
-        return fn(self, *args, **kwargs)
-    return wrapper
-
-
-# ── file operations ( sole class that mutates disk) ─────────────────────
-class FileOps:
-    """Encapsulates every disk-mutating operation.
-
-    Only methods on this class may delete / move / write files.
-    Methods decorated with ``@_mutates`` raise ``RuntimeError`` in dry-run mode.
-    """
-
-    def __init__(self, *, dry_run: bool = False):
-        self._dry_run = dry_run
-
-    @property
-    def dry_run(self) -> bool:
-        return self._dry_run
-
-    def preflight(self, path: Path, expected_size: int | None = None,
-                  expected_mtime: float | None = None) -> str | None:
-        """Verify file exists and hasn't changed.  Returns error string or None."""
-        try:
-            st = path.stat()
-        except OSError:
-            return f'gone: {path.name}'
-        if expected_size is not None and st.st_size != expected_size:
-            return f'size changed: {path.name} ({expected_size} → {st.st_size})'
-        if expected_mtime is not None and abs(st.st_mtime - expected_mtime) > 0.01:
-            return f'mtime changed: {path.name}'
-        return None
-
-    @_mutates
-    def delete(self, path: Path) -> None:
-        """Unlink *path*.  ⚠ DISK MUTATION."""
-        path.unlink()
-
-    @_mutates
-    def copy(self, src: Path, dst: Path, verify_hash: str | None = None) -> None:
-        """Copy *src* → *dst* with verification.  ⚠ DISK MUTATION."""
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_suffix(dst.suffix + '.dirrift_tmp')
-        try:
-            shutil.copy2(src, tmp)
-            src_st = src.stat()
-            tmp_st = tmp.stat()
-            if src_st.st_size != tmp_st.st_size:
-                raise OSError(f'size mismatch: src={src_st.st_size} dst={tmp_st.st_size}')
-            if verify_hash:
-                src_h = hash_file(src, verify_hash)
-                dst_h = hash_file(tmp, verify_hash)
-                if src_h != dst_h:
-                    raise OSError(f'hash mismatch after copy: {src_h} != {dst_h}')
-            tmp.rename(dst)
-        finally:
-            tmp.unlink(missing_ok=True)
-
-    @_mutates
-    def keep_both(self, left: Path, right: Path, verify_hash: str | None = None) -> tuple[Path, Path]:
-        """
-        Rename both versions with side suffixes, copy to both sides.
-
-        .. HINT::
-            This is for the I'll deal with this later. Let's first merge so I can
-            remove one of the copies kind of situation
-
-        Returns (left_new_name, right_new_name).
-        ⚠ DISK MUTATION — 2 renames + 2 copies.
-        """
-        def _suffixed(p: Path, tag: str) -> Path:
-            return p.with_name(f'{p.stem}.{tag}{p.suffix}')
-
-        l_tagged = _suffixed(left, 'LEFT')
-        r_tagged = _suffixed(right, 'RIGHT')
-
-        # rename originals
-        left.rename(l_tagged)
-        right.rename(r_tagged)
-
-        # cross-copy so both sides have both versions
-        self.copy(l_tagged, r_tagged.parent / l_tagged.name, verify_hash=verify_hash)
-        self.copy(r_tagged, l_tagged.parent / r_tagged.name, verify_hash=verify_hash)
-
-        return l_tagged, r_tagged
 
 
 # ── directory scanning (read-only) ───────────────────────────────────────────

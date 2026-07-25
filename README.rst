@@ -392,6 +392,12 @@ Batch operations (delete, copy, resolve, keep-both) are parallelised via
 state mutations (``on_success`` callbacks) execute on the main thread after
 all I/O completes.
 
+Acknowledgements
+================
+
+Developed at
+`Laboratory of structural plasticity <https://parisbraininstitute.org/paris-brain-institute-research-teams/plastic-laboratory-brain-plasticity>`_,
+`Paris Brain Institute <https://parisbraininstitute.org>`_.
 
 License
 =======

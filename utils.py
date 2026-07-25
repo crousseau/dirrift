@@ -16,8 +16,16 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+# ── debug log (survives Textual's stream hijacking) ──────────────────────────
+_DBG = open('/tmp/dirrift.log', 'w')
+
 SIZE_UNITS = ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB')
 SIZE_BASE  = 1024
+
+
+def dbg(msg: str) -> None:
+    _DBG.write(msg + '\n')
+    _DBG.flush()
 
 
 def fmt_size(n: int | None) -> str:

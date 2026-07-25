@@ -98,15 +98,8 @@ from model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, CACHE_COLUMNS, COL
                    ScannedFile,  FileStatus, STATUS_STYLE, STATUS_ICON, STATUS_ORDER, SORT_KEYS, BAR_WIDTH,
                    BAR_STYLES, BAR_ORDER, FileEntry, DirNode, BatchTask)
 from styling import Sty, set_theme, sty, styled, pygments_theme
-from utils import fmt_size, fmt_mtime, resolve_workers, on_device
+from utils import fmt_size, fmt_mtime, resolve_workers, on_device, dbg
 
-
-# ── debug log (survives Textual's stream hijacking) ──────────────────────────
-_DBG = open('/tmp/dirrift.log', 'w')
-
-def dbg(msg: str) -> None:
-    _DBG.write(msg + '\n')
-    _DBG.flush()
 
 
 # ── hash algorithm registry ─────────────────────────────────────────────────

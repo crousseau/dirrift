@@ -3,7 +3,7 @@
 from __future__ import annotations
 from pathlib import Path
 import pytest
-from model import Side, ScannedFile, FileStatus, FileEntry
+from dirrift.model import FileStatus, FileEntry
 
 
 @pytest.fixture

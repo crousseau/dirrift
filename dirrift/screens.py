@@ -34,7 +34,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Static, Input, LoadingIndicator, ListView, ListItem
 
 from dirrift.file_diffs import find_diff_tool, available_diff_tools
-from sdirrift.tyling import Sty, sty, styled, pygments_theme
+from dirrift.tyling import Sty, sty, styled, pygments_theme
 
 
 class HelpScreen(ModalScreen):

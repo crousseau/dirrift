@@ -78,7 +78,7 @@ _TEXTUAL_TO_PYGMENTS = {
 _PYGMENTS_FALLBACK = 'ansi_dark'
 
 
-def _pygments_theme(app: App) -> str:
+def pygments_theme(app: App) -> str:
     """Best-effort Pygments theme matching the active Textual theme."""
     name = getattr(app, 'theme', None)
     return _TEXTUAL_TO_PYGMENTS.get(name, _PYGMENTS_FALLBACK)

@@ -98,8 +98,6 @@ __version__   = '0.1.0'
 __author__    = 'Charly Rousseau <charly.rousseau@icm-institute.org>'
 __copyright__ = 'Copyright (c) 2026 Charly Rousseau'
 
-from styling import Sty, set_theme, sty, styled, _pygments_theme
-
 # ── constants ────────────────────────────────────────────────────────────────
 SIZE_UNITS      = ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB')
 SIZE_BASE       = 1024
@@ -108,6 +106,7 @@ HASH_ALGOS      = ('xxh64', 'xxh128', 'md5', 'sha1', 'sha256')
 DEFAULT_HASH    = 'xxh64'
 CACHE_COLUMNS   = ('file', 'hash', 'size_bytes', 'mtime')
 COL_KEYS        = ('col_status', 'col_path', 'col_lsize', 'col_rsize', 'col_lmtime', 'col_rmtime')
+from styling import Sty, set_theme, sty, styled, pygments_theme
 
 
 # ── debug log (survives Textual's stream hijacking) ──────────────────────────

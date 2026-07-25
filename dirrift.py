@@ -85,7 +85,7 @@ from textual.containers import Vertical
 from textual.widgets import (DataTable, Footer, Header, Static)
 
 from file_ops import FileOps
-from file_diffs import builtin_diff, _GUI_PROGS, _TUI_PROGS
+from file_diffs import builtin_diff, _GUI_PROGS, _TUI_PROGS, is_text_file
 from hashing import make_hasher, hash_file, HashCache, load_cache
 from model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, CACHE_COLUMNS, COL_KEYS, ViewMode, Side,
                    ScannedFile,  FileStatus, STATUS_STYLE, STATUS_ICON, STATUS_ORDER, SORT_KEYS, BAR_WIDTH,

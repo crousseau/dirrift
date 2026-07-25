@@ -62,7 +62,6 @@ Keys  (see also: ? in-app):
 from __future__ import annotations
 
 import argparse
-import difflib
 import functools
 import hashlib
 import os
@@ -75,11 +74,8 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from enum import Enum, auto
 from functools import partial
 from pathlib import Path
-from typing import NamedTuple
 
 import polars as pl
 from rich.syntax import Syntax
@@ -97,12 +93,10 @@ __version__   = '0.1.0'
 __author__    = 'Charly Rousseau <charly.rousseau@icm-institute.org>'
 __copyright__ = 'Copyright (c) 2026 Charly Rousseau'
 
-# ── constants ────────────────────────────────────────────────────────────────
-DEFAULT_CSV_SEP = ';'
-HASH_ALGOS      = ('xxh64', 'xxh128', 'md5', 'sha1', 'sha256')
-DEFAULT_HASH    = 'xxh64'
-CACHE_COLUMNS   = ('file', 'hash', 'size_bytes', 'mtime')
-COL_KEYS        = ('col_status', 'col_path', 'col_lsize', 'col_rsize', 'col_lmtime', 'col_rmtime')
+from file_diffs import builtin_diff, find_diff_tool, available_diff_tools, _GUI_PROGS, _TUI_PROGS
+from model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, CACHE_COLUMNS, COL_KEYS, ViewMode, Side,
+                   ScannedFile,  FileStatus, STATUS_STYLE, STATUS_ICON, STATUS_ORDER, SORT_KEYS, BAR_WIDTH,
+                   BAR_STYLES, BAR_ORDER, FileEntry, DirNode, BatchTask)
 from styling import Sty, set_theme, sty, styled, pygments_theme
 from utils import fmt_size, fmt_mtime, resolve_workers, on_device
 
@@ -115,18 +109,6 @@ def dbg(msg: str) -> None:
     _DBG.flush()
 
 
-#############
-
-def _builtin_diff(left: Path, right: Path) -> str:
-    """Unified diff using stdlib — no external tools needed."""
-    try:
-        l_lines = left.read_text(errors='replace').splitlines(keepends=True)
-        r_lines = right.read_text(errors='replace').splitlines(keepends=True)
-        return ''.join(difflib.unified_diff(l_lines, r_lines, fromfile=str(left), tofile=str(right)))
-    except OSError as e:
-        return f'read error: {e}'
-
-
 # ── hash algorithm registry ─────────────────────────────────────────────────
 def make_hasher(algo: str):
     """Create a fresh hasher for *algo*.  Raises on missing dependency."""
@@ -134,155 +116,6 @@ def make_hasher(algo: str):
         import xxhash
         return getattr(xxhash, algo)()
     return hashlib.new(algo)
-
-
-# ── domain model ─────────────────────────────────────────────────────────────
-
-class ViewMode(str, Enum):
-    LIST = 'list'
-    TREE = 'tree'
-
-class Side(str, Enum):
-    """Which tree a mutation targets."""
-    LEFT  = 'left'
-    RIGHT = 'right'
-
-    @property
-    def label(self) -> str:
-        return self.value.upper()
-
-
-class ScannedFile(NamedTuple):
-    """One file discovered during a directory walk."""
-    path:     Path
-    size:     int    # bytes  (-1 on stat error)
-    mtime:    float  # epoch seconds   (st_mtime  — for display)
-    mtime_ns: int    # epoch nanosecs  (st_mtime_ns — for cache key)
-
-
-class FileStatus(Enum):
-    IDENTICAL  = 'identical'
-    DIFFERENT  = 'different'
-    LEFT_ONLY  = 'left_only'
-    RIGHT_ONLY = 'right_only'
-
-
-STATUS_STYLE: dict[FileStatus, Sty] = {
-    FileStatus.IDENTICAL:  Sty.ST_SAME,
-    FileStatus.DIFFERENT:  Sty.ST_DIFF,
-    FileStatus.LEFT_ONLY:  Sty.ST_LEFT,
-    FileStatus.RIGHT_ONLY: Sty.ST_RIGHT,
-}
-STATUS_ICON = {
-    FileStatus.IDENTICAL:  '≡ SAME ',
-    FileStatus.DIFFERENT:  '≠ DIFF ',
-    FileStatus.LEFT_ONLY:  '← LEFT ',
-    FileStatus.RIGHT_ONLY: '→ RIGHT',
-}
-STATUS_ORDER = {
-    FileStatus.DIFFERENT: 0, FileStatus.LEFT_ONLY: 1,
-    FileStatus.RIGHT_ONLY: 2, FileStatus.IDENTICAL: 3,
-}
-
-SORT_KEYS = [
-    ('status',      'Status'),
-    ('path',        'Path'),
-    ('left_size',   'L Size'),
-    ('right_size',  'R Size'),
-    ('left_mtime',  'L mtime'),
-    ('right_mtime', 'R mtime'),
-]
-
-# ── constants for the bar ────────────────────────────────────────────
-BAR_WIDTH = 30
-BAR_STYLES: dict[FileStatus, tuple[Sty, str]] = {
-    FileStatus.IDENTICAL:  (Sty.ST_SAME, '░'),
-    FileStatus.DIFFERENT:  (Sty.ST_DIFF, '█'),
-    FileStatus.LEFT_ONLY:  (Sty.ST_LEFT, '█'),
-    FileStatus.RIGHT_ONLY: (Sty.ST_RIGHT, '█'),
-}
-BAR_ORDER = (FileStatus.DIFFERENT, FileStatus.LEFT_ONLY,
-             FileStatus.RIGHT_ONLY, FileStatus.IDENTICAL)
-
-TREE_COLUMNS = [
-    ('Name', 60),
-    ('Status', 20),
-]
-
-DIFF_TOOL_ENV        = 'DIRRIFT_DIFF'
-DIFF_TOOL_CANDIDATES = ('delta', 'meld', 'code --diff', 'nvim -d', 'vimdiff', 'diff')
-_GUI_PROGS = frozenset({'meld', 'kdiff3', 'bcompare', 'code', 'codium', 'opendiff', 'winmerge', 'p4merge'})
-_TUI_PROGS = frozenset({'delta', 'vimdiff', 'nvim', 'vim', 'nvi'})
-
-
-@dataclass
-class FileEntry:
-    """One logical file appearing in at least one of the two trees."""
-    rel_path:    str
-    status:      FileStatus
-    left_path:   Path | None  = None
-    right_path:  Path | None  = None
-    left_size:   int | None   = None
-    right_size:  int | None   = None
-    left_mtime:  float | None = None
-    right_mtime: float | None = None
-
-    def side_path(self, side: Side) -> Path | None:
-        return self.left_path if side is Side.LEFT else self.right_path
-
-    def side_size(self, side: Side) -> int | None:
-        return self.left_size if side is Side.LEFT else self.right_size
-
-    def side_mtime(self, side: Side) -> float | None:
-        return self.left_mtime if side is Side.LEFT else self.right_mtime
-
-    def set_side(self, side: Side, *, path: Path | None = ..., size: int | None = ..., mtime: float | None = ...):
-        """Set one side's fields.  Pass only what you want to change (... = keep)."""
-        if side is Side.LEFT:
-            if path is not ...: self.left_path = path
-            if size is not ...: self.left_size = size
-            if mtime is not ...: self.left_mtime = mtime
-        else:
-            if path is not ...: self.right_path = path
-            if size is not ...: self.right_size = size
-            if mtime is not ...: self.right_mtime = mtime
-
-    @classmethod
-    def from_scan(cls, rel: str, status: FileStatus,
-                  left: ScannedFile | None = None, right: ScannedFile | None = None) -> FileEntry:
-        """Build from optional left/right scan results."""
-        return cls(
-            rel_path=rel, status=status,
-            left_path   = left.path  if left  else None,
-            right_path  = right.path if right else None,
-            left_size   = left.size  if left  else None,
-            right_size  = right.size if right else None,
-            left_mtime  = left.mtime if left  else None,
-            right_mtime = right.mtime if right else None,
-        )
-
-@dataclass
-class DirNode:
-    """Virtual row representing a directory in tree mode."""
-    rel_path: str
-    depth: int
-    counts: Counter
-
-    @property
-    def name(self) -> str:
-        return self.rel_path.rsplit('/', 1)[-1] if '/' in self.rel_path else self.rel_path
-
-
-@dataclass
-class BatchTask:
-    """One unit of work for _run_batch.  execute() does I/O; on_success() mutates the entry."""
-    entry:       FileEntry
-    check_path:  Path
-    check_size:  int | None
-    check_mtime: float | None
-    execute:     Callable[[], None]
-    on_success:  Callable[[], None]
-    label:       str = ''
 
 
 # ── hash cache ───────────────────────────────────────────────────────────────
@@ -414,6 +247,65 @@ class HashCache:
     def __bool__(self) -> bool:
         return bool(self._map)
 
+# ── hashing (read-only) ─────────────────────────────────────────────────────
+def hash_file(path: Path, algo: str, chunk: int = 1 << 20) -> str:
+    """Hash *path* in *chunk*-byte reads.  Returns hex digest or error sentinel."""
+    h = make_hasher(algo)
+    try:
+        with open(path, 'rb') as fh:
+            while buf := fh.read(chunk):
+                h.update(buf)
+        return h.hexdigest()
+    except OSError as e:
+        return f'\x00ERR:{e}'
+
+
+def _hash_one(sf: ScannedFile, algo: str, chunk: int, cache: HashCache | None) -> str:
+    """Hash one file, checking *cache* first and recording misses."""
+    if cache:
+        hit = cache.get(sf.path, sf.size, sf.mtime_ns)
+        if hit is not None:
+            return hit
+    digest = hash_file(sf.path, algo, chunk)
+    if cache and not digest.startswith('\x00'):
+        cache.record(sf.path, digest, sf.size, sf.mtime_ns)
+    return digest
+
+def _hash_parallel(to_hash: list[tuple[Side, str, ScannedFile]], algo: str, workers: int, chunk: int,
+                   cache: HashCache | None, progress_cb: Callable[[int, int, str], None] | None,
+                   cancel: threading.Event | None = None) -> dict[Side, dict[str, str]]:
+    """Hash files in parallel.  Returns ``{Side.LEFT: {rel: digest}, Side.RIGHT: {…}}``."""
+    total, done, lock = len(to_hash), [0], threading.Lock()
+    sides: dict[Side, dict[str, str]] = {Side.LEFT: {}, Side.RIGHT: {}}
+
+    def _task(args: tuple[Side, str, ScannedFile]) -> tuple[Side, str, str]:
+        if cancel and cancel.is_set():
+            return args[0], args[1], '\x00CANCELLED'
+        side, rel, sf = args
+        digest = _hash_one(sf, algo, chunk, cache)
+        with lock:
+            done[0] += 1
+            n = done[0]
+        if progress_cb:
+            progress_cb(n, total, rel)
+        return side, rel, digest
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for side, rel, digest in pool.map(_task, to_hash):
+            sides[side][rel] = digest
+    return sides
+
+
+def _hash_and_update(entries: dict[str, FileEntry], to_hash: list[tuple[Side, str, ScannedFile]],
+                     algo: str, workers: int, chunk: int, cache: HashCache | None,
+                     progress_cb: Callable[[int, int, str], None] | None,
+                     cancel: threading.Event | None = None) -> None:
+    """Hash queued files in parallel; flip IDENTICAL → DIFFERENT on mismatch."""
+    sides = _hash_parallel(to_hash, algo, workers, chunk, cache, progress_cb, cancel)
+    for rel, left_digest in sides[Side.LEFT].items():
+        right_digest = sides[Side.RIGHT].get(rel, '')
+        entries[rel].status = FileStatus.IDENTICAL if left_digest == right_digest else FileStatus.DIFFERENT
+
 
 def _mutates(fn):
     """Decorator for FileOps methods that modify disk. Gates on dry_run."""
@@ -507,46 +399,6 @@ class FileOps:
         return l_tagged, r_tagged
 
 
-# ── hashing (read-only) ─────────────────────────────────────────────────────
-def hash_file(path: Path, algo: str, chunk: int = 1 << 20) -> str:
-    """Hash *path* in *chunk*-byte reads.  Returns hex digest or error sentinel."""
-    h = make_hasher(algo)
-    try:
-        with open(path, 'rb') as fh:
-            while buf := fh.read(chunk):
-                h.update(buf)
-        return h.hexdigest()
-    except OSError as e:
-        return f'\x00ERR:{e}'
-
-
-def _hash_one(sf: ScannedFile, algo: str, chunk: int, cache: HashCache | None) -> str:
-    """Hash one file, checking *cache* first and recording misses."""
-    if cache:
-        hit = cache.get(sf.path, sf.size, sf.mtime_ns)
-        if hit is not None:
-            return hit
-    digest = hash_file(sf.path, algo, chunk)
-    if cache and not digest.startswith('\x00'):
-        cache.record(sf.path, digest, sf.size, sf.mtime_ns)
-    return digest
-
-# ── Show diffs ─────────────────────────────────────────────────────
-
-def find_diff_tool() -> str | None:
-    """First: env var.  Then: first available candidate."""
-    tool = os.environ.get(DIFF_TOOL_ENV)
-    if tool:
-        return tool
-    for t in DIFF_TOOL_CANDIDATES:
-        if shutil.which(t.split()[0]):
-            return t
-    return None
-
-def available_diff_tools() -> list[str]:
-    return [t for t in DIFF_TOOL_CANDIDATES if shutil.which(t.split()[0])]
-
-
 # ── directory scanning (read-only) ───────────────────────────────────────────
 def scan_directory(root: Path, *, same_fs: bool = False, exclude: Path | None = None) -> dict[str, ScannedFile]:
     """Walk *root*, return ``{relative_path: ScannedFile}``.  Skips dot-entries."""
@@ -627,42 +479,6 @@ def _classify_entries(left: dict[str, ScannedFile], right: dict[str, ScannedFile
 
         entries[rel] = FileEntry.from_scan(rel, status, lf, rf)
     return entries, to_hash
-
-
-def _hash_parallel(to_hash: list[tuple[Side, str, ScannedFile]], algo: str, workers: int, chunk: int,
-                   cache: HashCache | None, progress_cb: Callable[[int, int, str], None] | None,
-                   cancel: threading.Event | None = None) -> dict[Side, dict[str, str]]:
-    """Hash files in parallel.  Returns ``{Side.LEFT: {rel: digest}, Side.RIGHT: {…}}``."""
-    total, done, lock = len(to_hash), [0], threading.Lock()
-    sides: dict[Side, dict[str, str]] = {Side.LEFT: {}, Side.RIGHT: {}}
-
-    def _task(args: tuple[Side, str, ScannedFile]) -> tuple[Side, str, str]:
-        if cancel and cancel.is_set():
-            return args[0], args[1], '\x00CANCELLED'
-        side, rel, sf = args
-        digest = _hash_one(sf, algo, chunk, cache)
-        with lock:
-            done[0] += 1
-            n = done[0]
-        if progress_cb:
-            progress_cb(n, total, rel)
-        return side, rel, digest
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for side, rel, digest in pool.map(_task, to_hash):
-            sides[side][rel] = digest
-    return sides
-
-
-def _hash_and_update(entries: dict[str, FileEntry], to_hash: list[tuple[Side, str, ScannedFile]],
-                     algo: str, workers: int, chunk: int, cache: HashCache | None,
-                     progress_cb: Callable[[int, int, str], None] | None,
-                     cancel: threading.Event | None = None) -> None:
-    """Hash queued files in parallel; flip IDENTICAL → DIFFERENT on mismatch."""
-    sides = _hash_parallel(to_hash, algo, workers, chunk, cache, progress_cb, cancel)
-    for rel, left_digest in sides[Side.LEFT].items():
-        right_digest = sides[Side.RIGHT].get(rel, '')
-        entries[rel].status = FileStatus.IDENTICAL if left_digest == right_digest else FileStatus.DIFFERENT
 
 
 # ── cache generation (standalone mode) ───────────────────────────────────────
@@ -1869,6 +1685,9 @@ class DirRift(App):
             self._set_summary(styled('select a DIFFERENT file to open in diff tool', Sty.WARN))
             return
         left, right = e.left_path, e.right_path  # capture before dismiss
+        if not is_text_file(left) or not is_text_file(right):
+            self._set_summary(styled(f'binary file — diff not available', Sty.WARN))
+            return
         self.push_screen(DiffToolScreen(left, right),
                          lambda cmd: cmd and self._launch_diff(cmd, left, right))
 
@@ -1904,7 +1723,7 @@ class DirRift(App):
 
             else:                      # CLI tools: capture output and show in scrollable dialog
                 if prog == 'diff':  # optimise output
-                    content = _builtin_diff(left, right)
+                    content = builtin_diff(left, right)
                 else:
                     r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
                     content = r.stdout or r.stderr or '(no output)'
@@ -2027,7 +1846,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     g.add_argument('--cache', type=Path, default=None, metavar='CSV',
                    help='CSV with pre-computed hashes (must match --hash algo)')
     g.add_argument('--cache-sep', default=DEFAULT_CSV_SEP, metavar='CHAR',
-                   help=f'separator for cache CSV (default: {DEFAULT_CSV_SEP!r})')
+                   help=f'separator for cache CSV (default: {DEFAULT_CSV_SEP !r})')
     g.add_argument('--cache-root', type=Path, default=None, metavar='DIR',
                    help='prepend this directory to all file paths in the cache CSV '
                         '(use when the cache was built from a different mount point)')

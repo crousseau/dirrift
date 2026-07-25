@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from dirrift import FileStatus, compare_directories, scan_directory
+from dirrift import compare_directories, scan_directory
+from model import FileStatus
 
 
 def test_both_sides_exist(demo_trees):

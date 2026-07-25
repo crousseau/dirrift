@@ -90,57 +90,12 @@ from hashing import make_hasher, hash_file, HashCache, load_cache
 from model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, CACHE_COLUMNS, COL_KEYS, ViewMode, Side,
                    ScannedFile,  FileStatus, STATUS_STYLE, STATUS_ICON, STATUS_ORDER, SORT_KEYS, BAR_WIDTH,
                    BAR_STYLES, BAR_ORDER, FileEntry, DirNode, BatchTask)
-from scanner import scan_directory, _detect_overlap, compare_directories
+from scanner import scan_directory, _detect_overlap, compare_directories, generate_cache
 from screens import HelpScreen, ConfirmScreen, LoadingScreen, InputModal, ScanOverlay, DiffToolScreen, DiffOutputScreen
 from styling import Sty, set_theme, sty, styled
 from utils import fmt_size, fmt_mtime, resolve_workers, dbg
 
 
-# ── cache generation (standalone mode) ───────────────────────────────────────
-def generate_cache(dirs: list[Path], output: Path, algo: str, workers: int,
-                   chunk: int, sep: str, same_fs: bool) -> None:
-    """Scan directories, hash all files in parallel, write cache CSV."""
-    all_files: list[ScannedFile] = []
-    for d in dirs:
-        print(f'Scanning {d} …', file=sys.stderr)
-        tree = scan_directory(d, same_fs=same_fs)
-        all_files.extend(tree.values())
-        print(f'  {len(tree):,} files', file=sys.stderr)
-
-    total = len(all_files)
-    if not total:
-        print('Nothing to hash.', file=sys.stderr)
-        return
-    print(f'Hashing {total:,} files ({algo}, {workers} threads) …', file=sys.stderr)
-
-    done_n, lock = [0], threading.Lock()
-
-    def _task(sf: ScannedFile) -> tuple[str, ...] | None:
-        digest = hash_file(sf.path, algo, chunk)
-        with lock:
-            done_n[0] += 1
-            n = done_n[0]
-        if n % 500 == 0 or n == total:
-            pct = int(n / total * 100) if total else 100
-            print(f'\r  {n:,}/{total:,} ({pct}%)',
-                  end='', file=sys.stderr, flush=True)
-        if digest.startswith('\x00'):
-            return None
-        return (str(sf.path), digest, str(sf.size), f'{sf.mtime:.1f}')
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = [r for r in pool.map(_task, all_files) if r is not None]
-
-    print(file=sys.stderr)  # newline after progress
-
-    with open(output, 'w') as fh:
-        fh.write(sep.join(CACHE_COLUMNS) + '\n')
-        for row in results:
-            fh.write(sep.join(row) + '\n')
-    print(f'Wrote {len(results):,} entries → {output}', file=sys.stderr)
-
-
-# ── TUI — main app ──────────────────────────────────────────────────────────
 HELP_TEXT = '''\
 [b]dirrift — Keyboard Reference[/b]
 

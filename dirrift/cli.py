@@ -61,20 +61,15 @@ Keys  (see also: ? in-app):
 """
 from __future__ import annotations
 
-__version__   = '0.1.0'
-__author__    = 'Charly Rousseau <charly.rousseau@icm-institute.org>'
-__copyright__ = 'Copyright (c) 2026 Charly Rousseau'
-
 import argparse
 import sys
 from pathlib import Path
 
-from app import DirRift
-from file_ops import FileOps
-from hashing import make_hasher, load_cache
-from model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, FileEntry)
-from scanner import scan_directory, _detect_overlap, compare_directories, generate_cache
-from utils import resolve_workers
+from dirrift.file_ops import FileOps
+from dirrift.hashing import make_hasher, load_cache
+from dirrift.model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, FileEntry, FileStatus)
+from dirrift.scanner import scan_directory, _detect_overlap, compare_directories, generate_cache
+from dirrift.utils import resolve_workers
 
 
 def report(entries: list[FileEntry], fmt: str = 'tsv', file=sys.stdout) -> None:
@@ -165,9 +160,9 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit(f'error: not a directory: {d}')
         generate_cache(dirs, opts.make_cache, opts.hash, workers,
                        opts.chunk_size, opts.cache_sep, opts.same_fs)
-        return
+        sys.exit(0)
 
-    # ── non-interactive (`--report` or not a TTY) ─────────────────────────────
+    # ── non-interactive (`--report` or not a TTY) ─────────────────────────
     if opts.report or not sys.stdout.isatty():
         lr, rr = opts.left.resolve(), opts.right.resolve()
         excl_left, excl_right = _detect_overlap(lr, rr)
@@ -178,7 +173,8 @@ def main(argv: list[str] | None = None) -> None:
         entries = compare_directories(left, right, opts.hash, workers,
                                       opts.chunk_size, cache=cache)
         report(entries, fmt=opts.report_fmt)
-        return
+        has_diff = any(e.status != FileStatus.IDENTICAL for e in entries)
+        sys.exit(1 if has_diff else 0)
 
     # ── interactive comparison ────────────────────────────────────────────
     for d in (opts.left, opts.right):
@@ -187,7 +183,9 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(f'error: not a directory: {d}')
 
     file_ops = FileOps(dry_run=opts.dry_run)
+    from dirrift.app import DirRift
     DirRift(opts, file_ops).run()
+    sys.exit(0)
 
 
 if __name__ == '__main__':

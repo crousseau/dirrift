@@ -24,6 +24,7 @@ Cache
 from __future__ import annotations
 
 import hashlib
+import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +32,7 @@ from pathlib import Path
 
 import polars as pl
 
-from model import DEFAULT_CSV_SEP, CACHE_COLUMNS, ScannedFile, FileEntry, FileStatus, Side
+from model import DEFAULT_CSV_SEP, ScannedFile, FileEntry, FileStatus, Side
 from utils import dbg
 
 
@@ -41,6 +42,17 @@ def make_hasher(algo: str):
         import xxhash
         return getattr(xxhash, algo)()
     return hashlib.new(algo)
+
+
+def load_cache(cache_path: Path | None, cache_sep: str,
+               cache_root: Path | None = None,
+               writable: bool = False) -> HashCache | None:
+    """Load hash cache from CSV if ``--cache`` was provided."""
+    if cache_path is None:
+        return None
+    if not cache_path.is_file():
+        sys.exit(f'error: cache file not found: {cache_path}')
+    return HashCache(cache_path, cache_sep, cache_root=cache_root, writable=writable)
 
 
 def hash_file(path: Path, algo: str, chunk: int = 1 << 20) -> str:

@@ -79,19 +79,19 @@ from functools import partial
 from pathlib import Path
 
 from rich.syntax import Syntax
-
 from rich.text import Text
+
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, ScrollableContainer
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, Header, Label, Static, Input, LoadingIndicator, ListView, \
-    ListItem
+from textual.widgets import (Button, DataTable, Footer, Header, Label, Static, Input, LoadingIndicator,
+                             ListView, ListItem)
 
-from file_diffs import builtin_diff, find_diff_tool, available_diff_tools, _GUI_PROGS, _TUI_PROGS
 from file_ops import FileOps
-from hashing import make_hasher, hash_file, _hash_and_update, HashCache
+from file_diffs import builtin_diff, find_diff_tool, available_diff_tools, _GUI_PROGS, _TUI_PROGS
+from hashing import make_hasher, hash_file, HashCache, load_cache
 from model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, CACHE_COLUMNS, COL_KEYS, ViewMode, Side,
                    ScannedFile,  FileStatus, STATUS_STYLE, STATUS_ICON, STATUS_ORDER, SORT_KEYS, BAR_WIDTH,
                    BAR_STYLES, BAR_ORDER, FileEntry, DirNode, BatchTask)
@@ -1502,15 +1502,6 @@ class DirRift(App):
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
-def _load_cache(opts: argparse.Namespace) -> HashCache | None:
-    """Load hash cache from CSV if ``--cache`` was provided."""
-    if opts.cache is None:
-        return None
-    if not opts.cache.is_file():
-        sys.exit(f'error: cache file not found: {opts.cache}')
-    return HashCache(opts.cache, opts.cache_sep, cache_root=opts.cache_root,
-                     writable=getattr(opts, 'update_cache', False))
-
 
 def report(entries: list[FileEntry], fmt: str = 'tsv', file=sys.stdout) -> None:
     """Non-interactive output — one line per file, parseable."""
@@ -1608,7 +1599,8 @@ def main(argv: list[str] | None = None) -> None:
         excl_left, excl_right = _detect_overlap(lr, rr)
         left  = scan_directory(lr, same_fs=opts.same_fs, exclude=excl_left)
         right = scan_directory(rr, same_fs=opts.same_fs, exclude=excl_right)
-        cache = _load_cache(opts)
+        cache = load_cache(opts.cache, opts.cache_sep, opts.cache_root,
+                           writable=getattr(opts, 'update_cache', False))
         entries = compare_directories(left, right, opts.hash, workers,
                                       opts.chunk_size, cache=cache)
         report(entries, fmt=opts.report_fmt)

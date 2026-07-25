@@ -2,10 +2,15 @@
 # Paris Brain Institute (Institut du Cerveau) — Laboratory of structural plasticity
 # https://parisbraininstitute.org/paris-brain-institute-research-teams/plastic-laboratory-brain-plasticity
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Semantic styling — colours, themes, pygments mapping.
+"""Semantic colour roles and Rich markup helpers.
 
-All colour strings live here.  The rest of the codebase uses ``Sty`` roles,
-``styled()`` for Rich markup, and ``sty()`` for ``Text(style=…)`` calls.
+``Sty`` maps human intent (OK, WARN, ST_DIFF …) to Rich style strings.
+``styled(text, role)`` wraps text in Rich markup tags.
+``sty(role)`` returns the raw style string for ``Text(style=…)`` calls.
+Themes are swapped at runtime via ``set_theme()`` — called by the app's
+``watch_dark()`` reactor on Ctrl-D.
+``pygments_theme(app)`` maps the active Textual theme to the closest
+Pygments theme name for syntax-highlighted diff output.
 """
 from __future__ import annotations
 

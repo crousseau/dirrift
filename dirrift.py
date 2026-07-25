@@ -66,14 +66,12 @@ __author__    = 'Charly Rousseau <charly.rousseau@icm-institute.org>'
 __copyright__ = 'Copyright (c) 2026 Charly Rousseau'
 
 import argparse
-import os
 import re
 import shlex
 import subprocess
 import sys
 import threading
 from collections import Counter
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -95,90 +93,9 @@ from hashing import make_hasher, hash_file, HashCache, load_cache
 from model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, CACHE_COLUMNS, COL_KEYS, ViewMode, Side,
                    ScannedFile,  FileStatus, STATUS_STYLE, STATUS_ICON, STATUS_ORDER, SORT_KEYS, BAR_WIDTH,
                    BAR_STYLES, BAR_ORDER, FileEntry, DirNode, BatchTask)
+from scanner import scan_directory, _detect_overlap, compare_directories
 from styling import Sty, set_theme, sty, styled, pygments_theme
-from utils import fmt_size, fmt_mtime, resolve_workers, on_device, dbg
-
-
-# ── directory scanning (read-only) ───────────────────────────────────────────
-def scan_directory(root: Path, *, same_fs: bool = False, exclude: Path | None = None) -> dict[str, ScannedFile]:
-    """Walk *root*, return ``{relative_path: ScannedFile}``.  Skips dot-entries."""
-    root_dev = root.stat().st_dev if same_fs else None
-    excl = exclude.resolve() if exclude else None
-    out: dict[str, ScannedFile] = {}
-    for dirpath, dirs, files in os.walk(root, followlinks=False):
-        dp = Path(dirpath)
-        dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
-        if root_dev is not None:
-            dirs[:] = [d for d in dirs if on_device(dp / d, root_dev)]
-        if excl:
-            dirs[:] = [d for d in dirs if (dp / d).resolve() != excl]
-        for name in sorted(files):
-            if name.startswith('.'):
-                continue
-            p = dp / name
-            rel = str(p.relative_to(root))
-            try:
-                st = p.stat()
-                out[rel] = ScannedFile(p, st.st_size, st.st_mtime, st.st_mtime_ns)
-            except OSError:
-                out[rel] = ScannedFile(p, -1, 0.0, 0)
-    return out
-
-
-# ── comparison (read-only) ───────────────────────────────────────────────────
-
-def _detect_overlap(left: Path, right: Path) -> tuple[Path | None, Path | None]:
-    """Detect if one dir is inside the other.
-
-    Returns (exclude_from_left_scan, exclude_from_right_scan).
-    """
-    lr, rr = left.resolve(), right.resolve()
-    try:
-        rr.relative_to(lr)
-        return rr, None  # right is inside left
-    except ValueError:
-        pass
-    try:
-        lr.relative_to(rr)
-        return None, lr  # left is inside right
-    except ValueError:
-        pass
-    return None, None
-
-def compare_directories(left: dict[str, ScannedFile], right: dict[str, ScannedFile],
-                        algo: str, workers: int, chunk: int = 1 << 20,
-                        cache: HashCache | None = None,
-                        progress_cb: Callable[[int, int, str], None] | None = None,
-                        cancel: threading.Event | None = None) -> list[FileEntry]:
-    """Compare two scanned trees.  Same-size files are hashed in parallel."""
-    entries, to_hash = _classify_entries(left, right)
-    if to_hash:
-        _hash_and_update(entries, to_hash, algo, workers, chunk, cache, progress_cb, cancel)
-    return sorted(entries.values(), key=lambda e: (STATUS_ORDER[e.status], e.rel_path))
-
-
-def _classify_entries(left: dict[str, ScannedFile], right: dict[str, ScannedFile]) -> \
-        tuple[dict[str, FileEntry], list[tuple[Side, str, ScannedFile]]]:
-    """Bucket every relative path; queue same-size pairs for hashing."""
-    entries: dict[str, FileEntry] = {}
-    to_hash: list[tuple[Side, str, ScannedFile]] = []
-
-    for rel in sorted(set(left) | set(right)):
-        lf, rf = left.get(rel), right.get(rel)
-
-        if lf and rf:
-            if lf.size == rf.size:
-                status = FileStatus.IDENTICAL      # tentative — hash will confirm
-                to_hash.extend([(Side.LEFT, rel, lf), (Side.RIGHT, rel, rf)])
-            else:
-                status = FileStatus.DIFFERENT       # sizes differ — no hash needed
-        elif lf:
-            status = FileStatus.LEFT_ONLY
-        else:
-            status = FileStatus.RIGHT_ONLY
-
-        entries[rel] = FileEntry.from_scan(rel, status, lf, rf)
-    return entries, to_hash
+from utils import fmt_size, fmt_mtime, resolve_workers, dbg
 
 
 # ── cache generation (standalone mode) ───────────────────────────────────────

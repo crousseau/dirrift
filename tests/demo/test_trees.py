@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from dirrift import compare_directories, scan_directory
+from scanner import scan_directory, compare_directories
 from model import FileStatus
 
 

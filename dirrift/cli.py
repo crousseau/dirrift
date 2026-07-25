@@ -147,7 +147,8 @@ def main(argv: list[str] | None = None) -> None:
     try:
         make_hasher(opts.hash)
     except (ImportError, ValueError) as exc:
-        sys.exit(f'error: hash algorithm "{opts.hash}" unavailable — {exc}')
+        print(f'error: hash algorithm "{opts.hash}" unavailable — {exc}', file=sys.stderr)
+        sys.exit(2)
 
     workers = resolve_workers(opts.jobs)
 
@@ -161,6 +162,12 @@ def main(argv: list[str] | None = None) -> None:
         generate_cache(dirs, opts.make_cache, opts.hash, workers,
                        opts.chunk_size, opts.cache_sep, opts.same_fs)
         sys.exit(0)
+
+    # ── validate dirs for all remaining modes ─────────────────────────────
+    for d in filter(None, (opts.left, opts.right)):
+        if not d.resolve().is_dir():
+            print(f'error: not a directory: {d}', file=sys.stderr)
+            sys.exit(2)
 
     # ── non-interactive (`--report` or not a TTY) ─────────────────────────
     if opts.report or not sys.stdout.isatty():
@@ -177,15 +184,9 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(1 if has_diff else 0)
 
     # ── interactive comparison ────────────────────────────────────────────
-    for d in (opts.left, opts.right):
-        d = d.resolve()
-        if not d.is_dir():
-            sys.exit(f'error: not a directory: {d}')
-
     file_ops = FileOps(dry_run=opts.dry_run)
     from dirrift.app import DirRift
     DirRift(opts, file_ops).run()
-    sys.exit(0)
 
 
 if __name__ == '__main__':

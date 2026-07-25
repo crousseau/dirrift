@@ -23,17 +23,18 @@ Cache
 """
 from __future__ import annotations
 
-import hashlib
 import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+
+import hashlib
 from pathlib import Path
 
 import polars as pl
 
-from model import DEFAULT_CSV_SEP, ScannedFile, FileEntry, FileStatus, Side
-from utils import dbg
+from dirrift.model import DEFAULT_CSV_SEP, ScannedFile, FileEntry, FileStatus, Side
+from dirrift.utils import dbg
 
 
 def make_hasher(algo: str):

@@ -23,7 +23,7 @@ import functools
 import shutil
 from pathlib import Path
 
-from hashing import hash_file
+from dirrift.hashing import hash_file
 
 
 def _mutates(fn):

@@ -17,15 +17,16 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import Header, Static, DataTable, Footer
 
-from file_diffs import is_text_file, _TUI_PROGS, _GUI_PROGS, builtin_diff
-from file_ops import FileOps
-from hashing import HashCache
-from model import FileEntry, DirNode, ViewMode, SORT_KEYS, ScannedFile, FileStatus, BAR_ORDER, BAR_WIDTH, BAR_STYLES, \
-    STATUS_ORDER, STATUS_STYLE, STATUS_ICON, COL_KEYS, BatchTask, Side
-from scanner import _detect_overlap, scan_directory, compare_directories
-from screens import ScanOverlay, LoadingScreen, InputModal, HelpScreen, ConfirmScreen, DiffToolScreen, DiffOutputScreen
-from styling import set_theme, styled, Sty, sty
-from utils import resolve_workers, dbg, fmt_size, fmt_mtime
+from dirrift.file_ops import FileOps
+from dirrift.file_diffs import is_text_file, _TUI_PROGS, _GUI_PROGS, builtin_diff
+from dirrift.hashing import HashCache
+from dirrift.model import (FileEntry, DirNode, ViewMode, SORT_KEYS, ScannedFile, FileStatus,
+                           BAR_ORDER, BAR_WIDTH, BAR_STYLES,
+                           STATUS_ORDER, STATUS_STYLE, STATUS_ICON, COL_KEYS, BatchTask, Side)
+from dirrift.scanner import _detect_overlap, scan_directory, compare_directories
+from dirrift.screens import ScanOverlay, LoadingScreen, InputModal, HelpScreen, ConfirmScreen, DiffToolScreen, DiffOutputScreen
+from dirrift.styling import set_theme, styled, Sty, sty
+from dirrift.utils import resolve_workers, dbg, fmt_size, fmt_mtime
 
 HELP_TEXT = '''\
 [b]dirrift — Keyboard Reference[/b]

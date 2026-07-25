@@ -25,10 +25,12 @@ Built-in diff
 """
 from __future__ import annotations
 
-import difflib
-import mimetypes
 import os
 import shutil
+
+import difflib
+import mimetypes
+
 from pathlib import Path
 
 
@@ -71,7 +73,7 @@ def builtin_diff(left: Path, right: Path) -> str:
 
 def find_diff_tool() -> str | None:
     """Resolve diff tool: $DIRRIFT_DIFF first, then first available candidate."""
-    tool = os.environ.get(DIFF_TOOL_ENV)
+    tool = os.environ.get(DIFF_TOOL_ENV, '').strip()
     if tool:
         return tool
     for t in DIFF_TOOL_CANDIDATES:

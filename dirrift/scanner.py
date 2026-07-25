@@ -32,9 +32,9 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from hashing import HashCache, hash_file, _hash_and_update
-from model import CACHE_COLUMNS, FileEntry, FileStatus, ScannedFile, Side, STATUS_ORDER
-from utils import dbg, on_device
+from dirrift.hashing import HashCache, hash_file, _hash_and_update
+from dirrift.model import CACHE_COLUMNS, FileEntry, FileStatus, ScannedFile, Side, STATUS_ORDER
+from dirrift.utils import on_device
 
 
 def scan_directory(root: Path, *, same_fs: bool = False, exclude: Path | None = None) -> dict[str, ScannedFile]:

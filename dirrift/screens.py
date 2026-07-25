@@ -25,6 +25,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from rich.syntax import Syntax
+
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -32,8 +33,8 @@ from textual.containers import Horizontal, Vertical, ScrollableContainer
 from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Static, Input, LoadingIndicator, ListView, ListItem
 
-from file_diffs import find_diff_tool, available_diff_tools
-from styling import Sty, sty, styled, pygments_theme
+from dirrift.file_diffs import find_diff_tool, available_diff_tools
+from sdirrift.tyling import Sty, sty, styled, pygments_theme
 
 
 class HelpScreen(ModalScreen):

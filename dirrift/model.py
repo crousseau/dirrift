@@ -32,7 +32,7 @@ from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
 
-from styling import Sty
+from dirrift.styling import Sty
 
 # ── constants ────────────────────────────────────────────────────────────────
 DEFAULT_CSV_SEP = ';'

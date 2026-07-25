@@ -76,7 +76,6 @@ from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
 from enum import Enum, auto
 from functools import partial
 from pathlib import Path
@@ -99,14 +98,13 @@ __author__    = 'Charly Rousseau <charly.rousseau@icm-institute.org>'
 __copyright__ = 'Copyright (c) 2026 Charly Rousseau'
 
 # ── constants ────────────────────────────────────────────────────────────────
-SIZE_UNITS      = ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB')
-SIZE_BASE       = 1024
 DEFAULT_CSV_SEP = ';'
 HASH_ALGOS      = ('xxh64', 'xxh128', 'md5', 'sha1', 'sha256')
 DEFAULT_HASH    = 'xxh64'
 CACHE_COLUMNS   = ('file', 'hash', 'size_bytes', 'mtime')
 COL_KEYS        = ('col_status', 'col_path', 'col_lsize', 'col_rsize', 'col_lmtime', 'col_rmtime')
 from styling import Sty, set_theme, sty, styled, pygments_theme
+from utils import fmt_size, fmt_mtime, resolve_workers, on_device
 
 
 # ── debug log (survives Textual's stream hijacking) ──────────────────────────
@@ -285,42 +283,6 @@ class BatchTask:
     execute:     Callable[[], None]
     on_success:  Callable[[], None]
     label:       str = ''
-
-
-# ── helpers ──────────────────────────────────────────────────────────────────
-def fmt_size(n: int | None) -> str:
-    """Human-readable size using binary units."""
-    if n is None or n < 0:
-        return '-'
-    val = float(n)
-    for unit in SIZE_UNITS[:-1]:
-        if abs(val) < SIZE_BASE:
-            return f'{val:.1f} {unit}'
-        val /= SIZE_BASE
-    return f'{val:.1f} {SIZE_UNITS[-1]}'
-
-
-def fmt_mtime(ts: float | None) -> str:
-    """Human-readable mtime.  Returns '-' for None/zero."""
-    if ts is None or ts <= 0:
-        return '-'
-    return datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M')
-
-
-def resolve_workers(n: int) -> int:
-    """Resolve worker count.  0 = auto, negative = cpu_count − |n|."""
-    cpus = os.cpu_count() or 4
-    if n < 0:
-        return max(cpus + n, 1)
-    return cpus if n == 0 else n
-
-
-def _on_device(path: Path, dev: int) -> bool:
-    """True when *path* lives on filesystem device *dev*."""
-    try:
-        return path.stat().st_dev == dev
-    except OSError:
-        return False
 
 
 # ── hash cache ───────────────────────────────────────────────────────────────
@@ -595,7 +557,7 @@ def scan_directory(root: Path, *, same_fs: bool = False, exclude: Path | None = 
         dp = Path(dirpath)
         dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
         if root_dev is not None:
-            dirs[:] = [d for d in dirs if _on_device(dp / d, root_dev)]
+            dirs[:] = [d for d in dirs if on_device(dp / d, root_dev)]
         if excl:
             dirs[:] = [d for d in dirs if (dp / d).resolve() != excl]
         for name in sorted(files):
@@ -1005,7 +967,7 @@ class DiffOutputScreen(ModalScreen):
         n_lines = self._content.count('\n')
         header  = (f'{styled(self._left.name, Sty.ST_LEFT)}  ↔  {styled(self._right.name, Sty.ST_RIGHT)}'
                    f'  {styled(f"{n_lines} lines", Sty.MUTED)}')
-        syntax = Syntax(self._content, 'diff', theme=_pygments_theme(self.app), line_numbers=True, word_wrap=False)
+        syntax = Syntax(self._content, 'diff', theme=pygments_theme(self.app), line_numbers=True, word_wrap=False)
         with Vertical(id='diff-outer'):
             yield Static(header)
             with ScrollableContainer(id='diff-scroll'):
@@ -1390,9 +1352,9 @@ class DirRift(App):
         return (
             Text(f'{mark}{STATUS_ICON[entry.status]}', style=s),
             Text(entry.rel_path, style=s),
-            Text(fmt_size(entry.left_size),    justify='right', style=s),
-            Text(fmt_size(entry.right_size),   justify='right', style=s),
-            Text(fmt_mtime(entry.left_mtime),  style=s),
+            Text(fmt_size(entry.left_size), justify='right', style=s),
+            Text(fmt_size(entry.right_size), justify='right', style=s),
+            Text(fmt_mtime(entry.left_mtime), style=s),
             Text(fmt_mtime(entry.right_mtime), style=s),
         )
 
@@ -1416,9 +1378,9 @@ class DirRift(App):
             icon = STATUS_ICON[item.status]
             return (Text(f'{mark}{icon}', style=s),
                     Text(f'{indent}{name}', style=s),
-                    Text(fmt_size(item.left_size),    justify='right', style=s),
-                    Text(fmt_size(item.right_size),   justify='right', style=s),
-                    Text(fmt_mtime(item.left_mtime),  style=s),
+                    Text(fmt_size(item.left_size), justify='right', style=s),
+                    Text(fmt_size(item.right_size), justify='right', style=s),
+                    Text(fmt_mtime(item.left_mtime), style=s),
                     Text(fmt_mtime(item.right_mtime), style=s))
 
     @staticmethod

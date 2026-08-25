@@ -1,0 +1,35 @@
+[build-system]
+requires      = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name        = "dirrift"
+version     = "0.1.0"
+description = "Parallel binary folder diff TUI"
+readme      = "README.rst"
+license     = { file = "LICENSE" }
+authors     = [{ name = "Charly Rousseau", email = "charly.rousseau@icm-institute.org" }]
+requires-python = ">=3.10"
+dependencies    = [
+    "textual>=0.40",
+    "rich",
+    "polars>=0.20",
+]
+
+[project.optional-dependencies]
+fast = ["xxhash"]
+dev  = ["pytest", "pytest-asyncio", "pytest-subtests"]
+
+[project.scripts]
+dirrift = "dirrift.cli:main"
+
+[project.urls]
+Repository = "https://gitlab.com/icm-institute/renier/public/dirrift"
+
+[tool.pytest.ini_options]
+testpaths    = ["tests"]
+asyncio_mode = "auto"
+pythonpath   = ["."]
+markers      = [
+    "slow: marks tests that are slow or require external resources",
+]

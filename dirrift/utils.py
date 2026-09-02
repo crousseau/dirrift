@@ -12,26 +12,72 @@ General-purpose helpers with no domain knowledge.
 """
 from __future__ import annotations
 
+import logging
 import os
+import re
+import tempfile
 from datetime import datetime
 
 from pathlib import Path
 
-# ── debug log (survives Textual's stream hijacking) ──────────────────────────
-_DBG = open('/tmp/dirrift.log', 'w')
 
 SIZE_UNITS = ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB')
-SIZE_BASE  = 1024
+KIB = 1024
+SIZE_BASE  = KIB
+MIB = KIB * KIB
+
+_TAG_OK = re.compile(r'[^A-Za-z0-9._-]+')
+
+_log = logging.getLogger('dirrift')
+_log.addHandler(logging.NullHandler())
+
+
+def _default_log_path() -> Path:
+    log_path_env_var = os.environ.get('DIRRIFT_LOG')
+    if log_path_env_var:
+        return Path(log_path_env_var).expanduser()
+    base = os.environ.get('XDG_STATE_HOME') or (Path.home() / '.local' / 'state')
+    return Path(base) / 'dirrift' / f'dirrift-{os.getpid()}.log'
+
+
+def init_debug_log(path: Path | None = None) -> Path | None:
+    """Called once from cli.main.  Never raises: logging is not a feature."""
+    p = path or _default_log_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        h = logging.FileHandler(p, mode='w', encoding='utf-8', delay=True)
+    except OSError:
+        try:
+            fd, name = tempfile.mkstemp(prefix='dirrift-', suffix='.log')
+            os.close(fd)
+            p = Path(name)
+            h = logging.FileHandler(p, mode='w', delay=True)
+        except OSError:
+            return None
+    h.setFormatter(logging.Formatter('%(asctime)s %(threadName)-12s %(message)s'))
+    _log.addHandler(h)
+    _log.setLevel(logging.DEBUG)
+    _log.propagate = False
+    return p
 
 
 def dbg(msg: str) -> None:
-    _DBG.write(msg + '\n')
-    _DBG.flush()
+    _log.debug(msg)
+
+
+def sanitise_tag(tag: str) -> str:
+    """Tags land in filenames; keep them portable (no '/', no ':', no spaces)."""
+    clean = _TAG_OK.sub('-', tag).strip('-.')
+    return clean or 'X'
+
+def tagged_name(path: Path, tag: str) -> Path:
+    """``photos/a.tar.gz`` + ``LEFT`` → ``photos/a.tar.LEFT.gz``."""
+    return path.with_name(f'{path.stem}.{tag}{path.suffix}')
 
 
 def fmt_size(n: int | None) -> str:
     """Human-readable size using binary units."""
-    if n is None or n < 0:
+    if n is None or n < 0:  # This includes the UNKNOWN_SIZE sentinel, which is -1
         return '-'
     val = float(n)
     for unit in SIZE_UNITS[:-1]:
@@ -62,3 +108,94 @@ def on_device(path: Path, dev: int) -> bool:
         return path.stat().st_dev == dev
     except OSError:
         return False
+
+
+def posix_join(prefix: str, name: str) -> str:
+    """Join a root-relative directory prefix and an entry name, POSIX-separated."""
+    rel = f'{prefix}/{name}' if prefix else name
+    return rel.replace(os.sep, '/') if os.sep != '/' else rel
+
+
+def glob_to_regex(pat: str) -> str:
+    """Translate a glob to a regex fragment.
+
+    ``*`` matches within one path segment, ``**`` crosses separators,
+    ``?`` matches one non-separator character, ``[…]`` is a character class
+    (``!`` or ``^`` negates).  A ``**/`` component is optional, so
+    ``a/**/b`` matches ``a/b`` as well as ``a/x/y/b``.
+    """
+    out: list[str] = []
+    i, n = 0, len(pat)
+    while i < n:
+        c = pat[i]
+        if c == '*':
+            if pat.startswith('**', i):
+                if pat.startswith('/', i + 2):
+                    out.append('(?:.*/)?')          # optional component
+                    i += 3
+                else:
+                    out.append('.*')
+                    i += 2
+            else:
+                out.append('[^/]*')
+                i += 1
+        elif c == '?':
+            out.append('[^/]')
+            i += 1
+        elif c == '[':
+            j = i + 1
+            if j < n and pat[j] in '!^':
+                j += 1
+            if j < n and pat[j] == ']':
+                j += 1
+            while j < n and pat[j] != ']':
+                j += 1
+            if j >= n:                              # unterminated → literal
+                out.append(r'\[')
+                i += 1
+            else:
+                body = pat[i + 1:j].replace('\\', '\\\\')
+                if body[:1] in ('!', '^'):
+                    body = '^' + body[1:]
+                out.append(f'[{body}]')
+                i = j + 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    return ''.join(out)
+
+def lock_exclusive(fh) -> bool:
+    """Take an advisory exclusive lock on *fh*, if the platform offers one.
+
+    Prevents two dirrift runs from interleaving rows into a shared cache.  It is
+    *advisory*: a foreign tool appending to the same file is not blocked, and on
+    some NFS configurations locking silently does nothing.  Returns whether a
+    lock was actually taken, for diagnostics only — callers proceed either way,
+    since refusing to write would be worse than a small race condition.
+    """
+    try:
+        import fcntl
+    except ImportError:                      # Windows
+        return False
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        return True
+    except OSError as exc:
+        dbg(f'cache lock unavailable: {exc}')
+        return False
+
+
+def unlock(fh) -> None:
+    """Release the advisory lock.  Closing the file would do it too."""
+    try:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except (ImportError, OSError):
+        pass
+
+
+HEX_PATTERN = re.compile(r'[0-9a-fA-F]+')
+
+def is_hex_string(s: str) -> bool:
+    """Return True if *s* is a non-empty hex string (0-9, a-f, A-F)."""
+    return bool(HEX_PATTERN.fullmatch(s))

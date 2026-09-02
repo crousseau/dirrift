@@ -62,30 +62,60 @@ Keys  (see also: ? in-app):
 from __future__ import annotations
 
 import argparse
+import csv
 import sys
 from pathlib import Path
 
+from dirrift import __version__
+from dirrift.exceptions import DirriftError
 from dirrift.file_ops import FileOps
-from dirrift.hashing import make_hasher, load_cache
-from dirrift.model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, FileEntry, FileStatus)
-from dirrift.scanner import scan_directory, _detect_overlap, compare_directories, generate_cache
-from dirrift.utils import resolve_workers
+from dirrift.hashing import make_hasher, MIN_CHUNK
+from dirrift.model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, FileEntry, FileStatus, SymlinkMode, UNKNOWN_SIZE)
+from dirrift.patterns import PathRules, DEFAULT_EXCLUDES, load_exclude_file
+from dirrift.scanner import generate_cache
+from dirrift.session import ComparisonSession, Config
+from dirrift.utils import resolve_workers, sanitise_tag, MIB
+
+_FIELDS = ('status','path','left_size','right_size','left_mtime','right_mtime','note')
 
 
-def report(entries: list[FileEntry], fmt: str = 'tsv', file=sys.stdout) -> None:
+def _num(v: int | float | None) -> str:
+    return '' if v is None or v == UNKNOWN_SIZE else str(v)   # 0 is a real size
+
+def _mtime(v: float | None) -> str:
+    return '' if v is None else str(v)
+
+
+def _size_or_none(v: int | None) -> int | None:
+    return None if v is None or v == UNKNOWN_SIZE else v
+
+
+def _record(e: FileEntry) -> dict:
+    return {'status': e.status.value, 'path': e.rel_path,
+            'left_size': _size_or_none(e.left_size), 'right_size': _size_or_none(e.right_size),
+            'left_mtime': e.left_mtime or None, 'right_mtime': e.right_mtime or None,
+            'note': e.error or ''}
+
+
+def report(entries: list[FileEntry], fmt='tsv', file=sys.stdout) -> None:
     """Non-interactive output — one line per file, parseable."""
-    sep = '\t' if fmt == 'tsv' else ','
-    hdr = sep.join(('status', 'path', 'left_size', 'right_size', 'left_mtime', 'right_mtime'))
-    print(hdr, file=file)
-    for e in entries:
-        print(sep.join((
-            e.status.value,
-            e.rel_path,
-            str(e.left_size  or ''),
-            str(e.right_size or ''),
-            str(e.left_mtime or ''),
-            str(e.right_mtime or ''),
-        )), file=file)
+
+    if fmt == 'json':
+        import json
+        json.dump([_record(e) for e in entries], file, ensure_ascii=False, indent=None)
+        file.write('\n'); return
+    else:  # csv / tsv
+        delimiter = '\t' if fmt == 'tsv' else ','
+        w = csv.writer(file, delimiter=delimiter, lineterminator='\n', quoting=csv.QUOTE_MINIMAL)
+        w.writerow(_FIELDS)
+        for e in entries:
+            w.writerow([e.status.value, e.rel_path, _num(e.left_size), _num(e.right_size),
+                        _mtime(e.left_mtime), _mtime(e.right_mtime), e.error or ''])
+
+
+class _PrependExclamationNegation(argparse.Action):
+    def __call__(self, parser, ns, value, option_string=None):
+        getattr(ns, self.dest).append(f'!{value}')
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -94,12 +124,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument('left', type=Path, help='left directory (or target for --make-cache)')
     p.add_argument('right', type=Path, nargs='?', default=None, help='right directory')
 
+    g = p.add_argument_group('keep both')
+    g.add_argument('--tag-left', default='LEFT', metavar='TAG',
+                   help='filename tag for the left version  (default: LEFT)')
+    g.add_argument('--tag-right', default='RIGHT', metavar='TAG',
+                   help='filename tag for the right version (default: RIGHT)')
+    g.add_argument('--conflict-journal', type=Path, default=None, metavar='FILE',
+                   help='write conflicts log to FILE')   # FIXME: wire up to FileOps.journal_conflict
+
     g = p.add_argument_group('hashing')
-    g.add_argument('-H', '--hash', choices=HASH_ALGOS, default=DEFAULT_HASH,
+    g.add_argument('-H', '--hash', choices=HASH_ALGOS, default=None,
                    help=f'hash algorithm (default: {DEFAULT_HASH})')
+    g.add_argument('--cache-algo', choices=HASH_ALGOS, default=None, metavar='ALGO',
+                   help='assert the algorithm used to build --cache '
+                        '(skips verification; use when the cache is unlabelled '
+                        'and its files are not reachable locally)')
     g.add_argument('-j', '--jobs', type=int, default=0,
                    help='worker threads; 0=auto, negative=cpu−N (e.g. -2)')
-    g.add_argument('--chunk-size', type=int, default=1 << 20,
+    g.add_argument('--chunk-size', type=int, default=MIB,
                    help='hash read chunk in bytes (default: 1 MiB)')
 
     g = p.add_argument_group('cache')
@@ -115,12 +157,37 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         '(requires --cache)')
     g.add_argument('--make-cache', type=Path, default=None, metavar='OUTFILE',
                    help='hash directory/ies → write cache CSV, then exit')
+    g.add_argument('--cache-out-path', type=Path, default=None, metavar='CSV',
+                   help='write updated hashes here instead of appending to --cache '
+                        '(append if same path as --cache, full copy otherwise)')
 
-    g = p.add_argument_group('display')
-    g.add_argument('-n', '--dry-run', action='store_true',
-                   help='read-only — mutations disabled (like ncdu -r)')
+    g = p.add_argument_group('patterns')  # FIXME: add "excluded {n} files" to status bar
+    g.add_argument('--exclude', action='append', dest='patterns', default=[], metavar='PATTERN')
+    g.add_argument('--include', action=_PrependExclamationNegation, dest='patterns', metavar='PATTERN',
+                   help="re-include PATTERN skipped by an earlier --exclude "
+                        "(shorthand for --exclude '!PATTERN')")
+    g.add_argument('--exclude-from', type=Path, default=None, metavar='FILE',
+                   help='read exclude patterns from FILE, one per line')
+    g.add_argument('--no-default-excludes', action='store_true',
+                   help=f'do not apply the built-in excludes ({", ".join(DEFAULT_EXCLUDES)})')
+
+    g = p.add_argument_group('scanner')
     g.add_argument('-x', '--same-fs', action='store_true',
                    help='stay on same filesystem (like ncdu -x)')
+    g.add_argument('-n', '--dry-run', action='store_true',
+                   help='read-only — mutations disabled (like ncdu -r)')
+    g.add_argument('--symlinks', choices=[m.value for m in SymlinkMode],
+                   default=SymlinkMode.NEVER.value,
+                   help='never: compare link targets (default); '
+                        'safe: follow links that stay inside the scan root; '
+                        'always: follow all links')
+    g.add_argument('-L', '--follow-symlinks', dest='symlinks',
+                   action='store_const', const=SymlinkMode.ALWAYS.value,
+                   help='alias for --symlinks always')
+    g.add_argument('--prune-empty-dirs', action='store_true',
+                   help='after deleting, remove directories left empty (never removes the root)')
+
+    g = p.add_argument_group('display')
     g.add_argument('-i', '--show-identical', action='store_true',
                    help='show identical files on startup')
 
@@ -130,63 +197,115 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     g.add_argument('--report-fmt', choices=('tsv', 'csv', 'json'),
                    default='tsv', help='output format (default: tsv)')
 
+    p.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
+
     opts = p.parse_args(argv)
 
+    # Defaults and derived values
+    opts.hash_explicit = opts.hash is not None
+    opts.hash = opts.hash or opts.cache_algo or DEFAULT_HASH
+    cache_out_was_explicit = opts.cache_out_path is not None
+    if opts.update_cache and opts.cache_out_path is None:
+        opts.cache_out_path = opts.cache
+    if cache_out_was_explicit and not opts.update_cache:
+        opts.update_cache = True  # if we give the path it means we intend to write to it
+
+    opts.tag_left = sanitise_tag(opts.tag_left)
+    opts.tag_right = sanitise_tag(opts.tag_right)
+
+    patterns = () if opts.no_default_excludes else DEFAULT_EXCLUDES
+    if opts.exclude_from:
+        try:
+            patterns += load_exclude_file(opts.exclude_from)
+        except OSError as exc:
+            p.error(f'--exclude-from: {exc}')
+    opts.patterns_all = patterns + tuple(opts.patterns)
+
+    opts.rules = PathRules(opts.patterns_all)
+    opts.symlinks = SymlinkMode(opts.symlinks)
+    # Update opts obj for client code that reads it directly (e.g. DirRift __init__)
+
     # ── validation ────────────────────────────────────────────────────────
+    if opts.tag_left == opts.tag_right:
+        p.error(f'--tag-left and --tag-right must differ (both sanitise to {opts.tag_left!r})')
+
+    if opts.cache_out_path is not None and opts.cache is None:
+        p.error('--cache-out-path requires --cache  (use --make-cache to build one)')
     if opts.update_cache and not opts.cache:
         p.error('--update-cache requires --cache')
+    if opts.update_cache and opts.dry_run:
+        p.error('--update-cache writes to disk and cannot be combined with --dry-run')
     if opts.make_cache is None and opts.right is None:
         p.error('two directories required for comparison  (or use --make-cache)')
+    if opts.cache_algo and opts.hash_explicit and opts.cache_algo != opts.hash:
+        p.error(f'--cache-algo {opts.cache_algo} is unusable with --hash {opts.hash}')
+
+    if opts.chunk_size < MIN_CHUNK:
+        p.error(f'--chunk-size must be at least {MIN_CHUNK} bytes')
+
+    if abs(opts.jobs) > 1024:  # 0 = auto, negative = cpu − N
+        p.error('--jobs out of range (max = 1024)')
+
     return opts
 
 
-def main(argv: list[str] | None = None) -> None:
-    """CLI entry point."""
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point.  Returns 0 = identical, 1 = differences found, 2 = error."""
     opts = parse_args(argv)
 
     try:
         make_hasher(opts.hash)
     except (ImportError, ValueError) as exc:
         print(f'error: hash algorithm "{opts.hash}" unavailable — {exc}', file=sys.stderr)
-        sys.exit(2)
+        return 2
 
     workers = resolve_workers(opts.jobs)
 
     # ── standalone cache generation ───────────────────────────────────────
     if opts.make_cache:
-        dirs = [opts.left] + ([opts.right] if opts.right else [])
+        dirs = [d.resolve() for d in (opts.left, opts.right) if d is not None]
         for d in dirs:
-            d = d.resolve()
             if not d.is_dir():
-                sys.exit(f'error: not a directory: {d}')
+                print(f'error: not a directory: {d}', file=sys.stderr)
+                return 2
         generate_cache(dirs, opts.make_cache, opts.hash, workers,
-                       opts.chunk_size, opts.cache_sep, opts.same_fs)
-        sys.exit(0)
+                       opts.chunk_size, opts.cache_sep, opts.same_fs,
+                       rules=opts.rules, symlinks=opts.symlinks)
+        return 0
 
     # ── validate dirs for all remaining modes ─────────────────────────────
     for d in filter(None, (opts.left, opts.right)):
         if not d.resolve().is_dir():
             print(f'error: not a directory: {d}', file=sys.stderr)
-            sys.exit(2)
+            return 2
 
     # ── non-interactive (`--report` or not a TTY) ─────────────────────────
     if opts.report or not sys.stdout.isatty():
-        lr, rr = opts.left.resolve(), opts.right.resolve()
-        excl_left, excl_right = _detect_overlap(lr, rr)
-        left  = scan_directory(lr, same_fs=opts.same_fs, exclude=excl_left)
-        right = scan_directory(rr, same_fs=opts.same_fs, exclude=excl_right)
-        cache = load_cache(opts.cache, opts.cache_sep, opts.cache_root,
-                           writable=getattr(opts, 'update_cache', False))
-        entries = compare_directories(left, right, opts.hash, workers,
-                                      opts.chunk_size, cache=cache)
+        session = ComparisonSession(Config.from_args(opts))
+        try:
+            session.open_cache()
+            warning = session.resolve_algo()
+        except DirriftError as exc:          # both CacheFormatError and CacheAlgoError
+            print(f'error: {exc}', file=sys.stderr)
+            return 2
+        if warning:
+            print(f'warning: {warning}', file=sys.stderr)
+
+        left, right = session.scan()
+        entries = session.compare(left, right)
         report(entries, fmt=opts.report_fmt)
-        has_diff = any(e.status != FileStatus.IDENTICAL for e in entries)
-        sys.exit(1 if has_diff else 0)
+        n = session.flush_cache()
+        if n:
+            print(f'+{n} hashes → {opts.cache_out_path}', file=sys.stderr)
+        return 1 if any(e.status != FileStatus.IDENTICAL for e in entries) else 0
 
     # ── interactive comparison ────────────────────────────────────────────
     file_ops = FileOps(dry_run=opts.dry_run)
     from dirrift.app import DirRift
-    DirRift(opts, file_ops).run()
+    session = ComparisonSession(Config.from_args(opts))
+    app = DirRift(session=session, file_ops=file_ops)
+    app.run()
+    return app.return_code or 0
 
 
 if __name__ == '__main__':

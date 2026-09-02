@@ -41,7 +41,6 @@ Cache generation
 """
 from __future__ import annotations
 
-import csv
 import os
 import stat
 import sys
@@ -50,8 +49,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from dirrift.hashing import ERR_PREFIX, HashCache, hash_file, _hash_and_update, NULL, write_cache_csv
-from dirrift.model import (CACHE_COLUMNS, FileEntry, FileKind, FileStatus, ScannedFile,
+from dirrift.hashing import HashCache, hash_file, _hash_and_update, NULL, write_cache_csv
+from dirrift.model import (FileEntry, FileKind, FileStatus, ScannedFile,
                            Side, STATUS_ORDER, SymlinkMode, UNKNOWN_ST_DEV, UNKNOWN_SIZE, cache_columns)
 from dirrift.patterns import PathRules
 from dirrift.utils import resolves_inside, dbg, posix_join, MIB

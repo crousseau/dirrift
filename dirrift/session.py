@@ -90,12 +90,13 @@ class ComparisonSession:
 
     # ── cache ────────────────────────────────────────────────────────────
     def open_cache(self) -> None:
-        """Load the cache.
+        """Load the cache.  Idempotent.
 
         Raises
         ------
-            ``DirriftError`` if cache is unusable."""
-        if self.cfg.cache is None or self.cache_disabled:
+            ``DirriftError`` if cache is unusable.
+        """
+        if self.cfg.cache is None or self.cache_disabled or self.cache is not None:
             return
         writable = self.cfg.update_cache and not self.cfg.dry_run
         self.cache = load_cache(self.cfg.cache, self.cfg.cache_sep, self.cfg.cache_root, writable=writable)

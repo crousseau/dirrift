@@ -104,22 +104,6 @@ BAR_STYLES: dict[FileStatus, tuple[Sty, str]] = {
 BAR_ORDER = (FileStatus.DIFFERENT, FileStatus.LEFT_ONLY,
              FileStatus.RIGHT_ONLY, FileStatus.IDENTICAL)
 
-TREE_COLUMNS = [
-    ('Name', 60),
-    ('Status', 20),
-]
-
-
-# ── named tuples ─────────────────────────────────────────────────────────────
-
-class ScannedFile(NamedTuple):
-    """One file discovered during a directory walk."""
-    path:     Path
-    size:     int    # bytes  (-1 on stat error)
-    mtime:    float  # epoch seconds   (st_mtime  — for display)
-    mtime_ns: int    # epoch nanosecs  (st_mtime_ns — for cache key)
-
-
 # ── dataclasses ──────────────────────────────────────────────────────────────
 
 @dataclass

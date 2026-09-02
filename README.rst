@@ -9,6 +9,7 @@ with parallel checksumming.  Inspired by **meld** and **ncdu**.
    :local:
    :depth: 2
 
+.. |defhash| replace:: ``md5``
 
 Why
 ===
@@ -27,26 +28,43 @@ Quick start
 ::
 
     # compare two directories
-    python dirrift.py ~/photos/laptop ~/photos/nas
+    dirrift ~/photos/laptop ~/photos/nas
 
     # read-only mode (no delete/copy/resolve allowed)
-    python dirrift.py -n ~/docs/v1 ~/docs/v2
+    dirrift -n ~/docs/v1 ~/docs/v2
 
-    # use faster xxh64 hashing with 8 threads
-    python dirrift.py -H xxh64 -j 8 ~/data/a ~/data/b
+    # faster xxh64 hashing with 8 threads  (needs: pip install "dirrift[fast]")
+    dirrift -H xxh64 -j 8 ~/data/a ~/data/b
 
     # non-interactive: dump diff to stdout as TSV
-    python dirrift.py --report ~/src/main ~/src/fork > diff.tsv
+    dirrift --report ~/src/main ~/src/fork > diff.tsv
+
+From a source checkout, without installing, use ``python -m dirrift`` in place
+of ``dirrift``.
 
 
 Install
 =======
 
-**Requirements**: Python 3.10+, ``textual``, ``polars``
+**Requirements**: Python 3.10+, ``textual``, ``rich``, ``polars``
 
 ::
 
-    pip install textual polars
+    pip install dirrift
+
+    # with faster xxhash algorithms
+    pip install "dirrift[fast]"
+
+    # development install
+    git clone https://gitlab.com/icm-institute/renier/public/dirrift
+    cd dirrift
+    pip install -e ".[dev]"
+    pytest
+
+Conda users::
+
+    conda env create -f environment.yml
+    conda activate dirrift
 
 **Optional dependencies**:
 
@@ -58,8 +76,8 @@ Install
      - Purpose
      - Install
    * - ``xxhash``
-     - Faster hashing (recommended for large trees)
-     - ``pip install xxhash``
+     - Faster hashing (recommended for large local trees. Default: |defhash|)
+     - ``pip install "dirrift[fast]"``
    * - ``meld``
      - GUI diff tool
      - ``apt install meld``
@@ -80,7 +98,7 @@ Interactive (TUI)
 
 ::
 
-    python dirrift.py [options] <left> <right>
+    dirrift [options] <left> <right>
 
 The TUI shows a table of all files found in either tree.  Each row shows:
 
@@ -98,11 +116,30 @@ Non-interactive (script mode)
 
 ::
 
-    python dirrift.py --report <left> <right>
-    python dirrift.py --report --report-fmt csv <left> <right> > diff.csv
+    dirrift --report <left> <right>
+    dirrift --report --report-fmt csv <left> <right> > diff.csv
 
 When ``--report`` is passed or stdout is not a TTY, dirrift prints a
 parseable diff and exits.  Formats: ``tsv`` (default), ``csv``.
+
+Exit codes:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 60
+
+   * - Code
+     - Meaning
+   * - ``0``
+     - Trees are identical (or ``--make-cache`` completed, or the TUI exited normally)
+   * - ``1``
+     - Differences found
+   * - ``2``
+     - Error — bad arguments, missing directory, unavailable hash algorithm
+
+::
+
+    dirrift --report ~/a ~/b > diff.tsv || echo "trees differ (or failed)"
 
 
 Cache workflow
@@ -111,24 +148,40 @@ Cache workflow
 For very large trees (100k+ files), pre-compute hashes once and reuse them::
 
     # build cache (standalone, no comparison)
-    python dirrift.py --make-cache nas.csv /mnt/nas/photos
+    dirrift --make-cache nas.csv /mnt/nas/photos
 
     # use cache for comparison (skips files with matching path+size+mtime)
-    python dirrift.py --cache nas.csv /mnt/nas/photos ~/photos
+    dirrift --cache nas.csv /mnt/nas/photos ~/photos
 
     # append newly hashed files to existing cache
-    python dirrift.py --cache nas.csv --update-cache /mnt/nas/photos ~/photos
+    dirrift --cache nas.csv --update-cache /mnt/nas/photos ~/photos
 
-    # cache was built from a different mount point
-    python dirrift.py --cache old.csv --cache-root /mnt/nas /media/backup ~/local
+    # cache was built when the tree lived at a different mount point
+    dirrift --cache nas.csv --cache-root /media/backup /media/backup ~/local
 
-The cache is a semicolon-separated CSV with columns:
-``file``, ``hash``, ``size_bytes``, ``mtime``.
+The cache is a semicolon-separated CSV.  ``--cache-sep`` changes the separator.
 
-.. WARNING::
-    ⚠ The cache must have been built with the same hash algorithm you pass via
-    ``--hash``.  dirrift does **not** verify this — mismatched algorithms will
-    silently produce wrong results.
+.. NOTE::
+    dirrift checks that the cache's digests match the algorithm it is about to
+    use: first by digest width, then by re-hashing a few files the cache already
+    knows.  If the cache was built with a different algorithm, dirrift says so and
+    stops — or, if you did not pass ``-H`` explicitly, adopts the cache's
+    algorithm and tells you::
+
+        $ dirrift --cache lab_inventory.csv /mnt/nas/photos ~/photos
+        note: cache is sha256 — using -H sha256 (5/5 sampled digests verified)
+
+    Caches written by ``--make-cache`` record their algorithm in a header line, so
+    no probing is needed.  For an unlabelled cache whose files are not reachable
+    locally, dirrift cannot verify anything; pass ``--cache-algo ALGO`` to assert
+    what it was built with.
+
+.. NOTE::
+    The cache trusts ``size`` + ``mtime`` to decide whether a file changed —
+    the same assumption the *Why hashing, not timestamps* section rejects.
+    A file replaced by same-size content with a preserved mtime (``cp -a``,
+    ``rsync --size-only``, restore-from-backup) will produce a stale cache hit.
+    Rebuild the cache if you suspect this.
 
 
 Options
@@ -141,19 +194,27 @@ Options
    * - Flag
      - Description
    * - ``-H``, ``--hash ALGO``
-     - Hash algorithm: ``xxh64`` ``xxh128`` ``md5`` ``sha1`` ``sha256`` (default: ``xxh64``)
+     - Hash algorithm: ``md5`` ``sha1`` ``sha256`` ``xxh64`` ``xxh128``
+       (default: |defhash| — see `Choosing a hash algorithm`_)
+   * - ``--cache-algo ALGO``
+     - Assert the algorithm used to build ``--cache`` (skips verification)
    * - ``-j``, ``--jobs N``
      - Worker threads. ``0`` = auto, negative = cpu_count − N (e.g. ``-2``)
    * - ``--chunk-size N``
      - Hash read chunk in bytes (default: 1 MiB)
    * - ``--cache PATH``
      - CSV with pre-computed hashes
+  * - ``--cache-out-path CSV``
+     - Where to write updated hashes (default: the ``--cache`` file itself).
+       Writing back to the same file **appends**; writing to a different file
+       produces a complete cache in dirrift's own format, dropping any extra
+       columns the source had.
    * - ``--cache-sep CHAR``
      - Separator for cache CSV (default: ``;``)
    * - ``--cache-root DIR``
-     - Prepend to file paths in cache CSV
+     - Root the cache's paths are relative to
    * - ``--update-cache``
-     - Append newly computed hashes to cache file
+     - Append newly computed hashes to cache file (requires ``--cache``)
    * - ``--make-cache OUTFILE``
      - Hash directory/ies → write cache CSV, then exit
    * - ``-n``, ``--dry-run``
@@ -166,6 +227,8 @@ Options
      - Non-interactive: print diff to stdout and exit
    * - ``--report-fmt FMT``
      - Output format: ``tsv`` (default), ``csv``
+   * - ``--version``
+     - Print version and exit
 
 
 Keybindings
@@ -301,6 +364,44 @@ For large trees, the cache workflow amortises the cost: hash once, compare
 many times.
 
 
+Choosing a hash algorithm
+-------------------------
+
+The default is |defhash|: it needs no third-party dependency and is often fast
+enough.  Rough single-core throughput (note dirrift is explicitly multithreaded):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 20 45
+
+   * - Algorithm
+     - Throughput
+     - Notes
+   * - ``xxh64``
+     - ~10 GB/s
+     - Fastest; needs ``pip install "dirrift[fast]"``
+   * - ``xxh128``
+     - ~8 GB/s
+     - Wider digest, same speed class
+   * - ``md5``
+     - ~500 MB/s
+     - Default; stdlib
+   * - ``sha256``
+     - ~200 MB/s
+     - Cryptographic; slowest
+
+For large trees on fast local storage the hash becomes the bottleneck — use
+``-H xxh64``.  Over a network filesystem, I/O dominates and the default is fine.
+
+.. WARNING::
+    ``md5`` and ``sha1`` are used here as **integrity checksums, not
+    tamper-evidence**.  Both have practical collision attacks: a motivated
+    party can craft two different files with the same digest, which dirrift
+    would report as ``≡ SAME``.  This is irrelevant for detecting accidental
+    divergence between two copies of a folder.  If you need to prove that
+    archived data has not been deliberately altered, use ``-H sha256``.
+
+
 Resolution strategies
 ---------------------
 
@@ -359,11 +460,51 @@ lookup (``mimetypes`` stdlib) with null-byte sniffing as fallback.
 
 
 Debug log
----------
+=========
 
-dirrift writes diagnostic output to ``/tmp/dirrift.log``.  This survives
-Textual's stream hijacking and is useful for troubleshooting cache misses,
-scan counts, and batch operation failures.
+dirrift writes diagnostic output to the first of:
+
+1. ``$DIRRIFT_LOG``, if set
+2. ``$XDG_STATE_HOME/dirrift/dirrift-<pid>.log``, if ``XDG_STATE_HOME`` is set
+3. ``~/.local/state/dirrift/dirrift-<pid>.log``
+
+A new file is created per run, so concurrent runs do no overwrite each
+other.  The log survives Textual's stream hijacking and is useful for troubleshooting cache
+misses, scan counts, and batch operation failures.
+
+If the location cannot be created, dirrift falls back to a private temporary
+file and, failing that, runs with logging disabled — a missing log never
+prevents a comparison.
+
+.. IMPORTANT::
+    The log contains the full path of every file involved.  Point
+    ``$DIRRIFT_LOG`` at ``/dev/null`` (or a path you control) when working on
+    sensitive layouts.
+
+
+
+Known limitations
+=================
+
+These are deliberate design choices, not open bugs.
+
+- **Directories are not entries.**  Only files are compared, so a directory
+  that exists on one side only and is empty is not reported.  Directories left
+  empty by a delete are removed only with ``--prune-empty-dirs``.  A path that
+  is a directory on one side and a file on the other is reported ``DIFFERENT``
+  but cannot be resolved with ``c`` / ``<`` / ``>``.
+- **Symlinks are compared by target, not by content** (``--symlinks never``,
+  the default): two links agree only if they point to the same path, and
+  neither side is dereferenced.  See ``--symlinks safe`` / ``always``.
+- **Non-regular files** (FIFOs, sockets, device nodes) are not compared and are
+  reported with an error status.
+- **A small set of paths is excluded by default** — snapshot directories and
+  filesystem bookkeeping.  See ``--no-default-excludes``.
+- **The cache trusts size + mtime** (see `Cache workflow`_).  A file replaced by
+  same-size content with a preserved mtime — ``cp -a``, ``rsync --size-only``,
+  restore-from-backup — will produce a stale cache hit.  Rebuild the cache if
+  you suspect this or just if you want to be sure. Beware this may take a long
+  time on large trees.
 
 
 Architecture
@@ -371,17 +512,18 @@ Architecture
 
 ::
 
-    dirrift.py
-    ├── Styling         Sty enum, styled()/sty(), dark/light themes
-    ├── Domain model    FileEntry, DirNode, ScannedFile, Side, FileStatus
-    ├── HashCache       CSV-backed hash cache with write-back
-    ├── FileOps         @_mutates-decorated disk mutations (delete/copy/keep_both)
-    ├── Scanner         scan_directory(), _detect_overlap()
-    ├── Comparator      compare_directories() with parallel hashing
-    ├── Batch framework BatchTask + _run_batch() with ThreadPoolExecutor
-    ├── TUI screens     HelpScreen, ConfirmScreen, DiffToolScreen, DiffOutputScreen, …
-    ├── DirRift (App)   Main Textual app — navigation, marking, actions
-    └── CLI             parse_args(), main(), report()
+    dirrift/
+    ├── __main__.py      python -m dirrift
+    ├── cli.py           parse_args(), main(), report()
+    ├── app.py           DirRift — Textual app: navigation, marking, actions
+    ├── screens.py       HelpScreen, ConfirmScreen, DiffToolScreen, DiffOutputScreen, …
+    ├── scanner.py       scan_directory(), _detect_overlap(), compare_directories()
+    ├── hashing.py       hash_file(), parallel pipeline, HashCache
+    ├── file_ops.py      @_mutates-decorated disk mutations (delete/copy/keep_both)
+    ├── file_diffs.py    diff-tool discovery/classification, is_text_file(), builtin_diff()
+    ├── model.py         FileEntry, DirNode, ScannedFile, Side, FileStatus, BatchTask
+    ├── styling.py       Sty enum, styled()/sty(), dark/light themes
+    └── utils.py         fmt_size(), fmt_mtime(), resolve_workers(), dbg()
 
 All disk mutations go through ``FileOps``.  The ``@_mutates`` decorator
 gates every write method on ``dry_run`` — in read-only mode, any attempt
@@ -391,6 +533,7 @@ Batch operations (delete, copy, resolve, keep-both) are parallelised via
 ``_run_batch()`` using ``ThreadPoolExecutor``.  I/O runs in worker threads;
 state mutations (``on_success`` callbacks) execute on the main thread after
 all I/O completes.
+
 
 Acknowledgements
 ================

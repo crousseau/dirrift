@@ -8,6 +8,7 @@ import pytest
 
 from dirrift.hashing import make_hasher, hash_file, HashCache, load_cache
 from dirrift.model import DEFAULT_CSV_SEP
+from dirrift.utils import MIB
 
 
 # ── make_hasher ───────────────────────────────────────────────────────────────
@@ -66,11 +67,11 @@ class TestHashFile:
         result = hash_file(f, 'md5')
         assert not result.startswith('\x00')
 
-    @pytest.mark.parametrize('chunk', [1, 7, 1024, 1 << 20])
+    @pytest.mark.parametrize('chunk', [1, 7, 1024, MIB])
     def test_chunk_size_does_not_affect_digest(self, tmp_path, chunk):
         f = tmp_path / 'file.bin'
         f.write_bytes(bytes(range(256)) * 100)
-        assert hash_file(f, 'md5', chunk) == hash_file(f, 'md5', 1 << 20)
+        assert hash_file(f, 'md5', chunk) == hash_file(f, 'md5', MIB)
 
 
 # ── HashCache ─────────────────────────────────────────────────────────────────

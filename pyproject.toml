@@ -1,15 +1,31 @@
 [build-system]
-requires      = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.backends.legacy:build"
+requires      = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
 
 [project]
-name        = "dirrift"
-version     = "0.1.0"
-description = "Parallel binary folder diff TUI"
-readme      = "README.rst"
-license     = { file = "LICENSE" }
-authors     = [{ name = "Charly Rousseau", email = "charly.rousseau@icm-institute.org" }]
+name            = "dirrift"
+dynamic         = ["version"]
+description     = "Parallel binary folder diff TUI"
+readme          = "README.rst"
+license         = "GPL-3.0-or-later"
+license-files   = ["LICENSE"]
+authors         = [{ name = "Charly Rousseau", email = "charly.rousseau@icm-institute.org" }]
 requires-python = ">=3.10"
+keywords        = ["diff", "directory", "checksum", "tui", "backup", "rsync", "ncdu", "meld"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Filesystems",
+    "Topic :: System :: Archiving :: Backup",
+    "Topic :: Utilities",
+]
 dependencies    = [
     "textual>=0.40",
     "rich",
@@ -17,8 +33,9 @@ dependencies    = [
 ]
 
 [project.optional-dependencies]
-fast = ["xxhash"]
-dev  = ["pytest", "pytest-asyncio", "pytest-subtests"]
+fast = ["xxhash>=3"]        # for -H xxh64 / xxh128
+dev = ["pytest", "pytest-asyncio", "pytest-subtests", "ruff", "mypy"]
+snapshot = ["pytest-textual-snapshot"]
 
 [project.scripts]
 dirrift = "dirrift.cli:main"
@@ -26,10 +43,15 @@ dirrift = "dirrift.cli:main"
 [project.urls]
 Repository = "https://gitlab.com/icm-institute/renier/public/dirrift"
 
+[tool.setuptools.dynamic]
+version = { attr = "dirrift.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["dirrift*"]      # explicit: tests/ is a package too
+
 [tool.pytest.ini_options]
 testpaths    = ["tests"]
 asyncio_mode = "auto"
 pythonpath   = ["."]
-markers      = [
-    "slow: marks tests that are slow or require external resources",
-]
+addopts      = "--strict-markers"
+markers      = ["slow: marks tests that are slow or require external resources"]

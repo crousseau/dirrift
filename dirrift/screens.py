@@ -41,19 +41,28 @@ MAX_SHOWN_PATHS = 200
 
 
 class HelpScreen(ModalScreen):
-    """Overlay with keybinding reference — press any key to close."""
+    """Two-column keybinding reference overlay — press any key to close."""
     DEFAULT_CSS = '''
     HelpScreen { align: center middle; }
-    #help-box { background: $surface; border: round $accent; padding: 1 3; width: 56; height: auto; }
+    #help-box   { background: $surface; border: round $accent; padding: 1 2;
+                  width: auto; max-width: 96%; height: auto; max-height: 96%; }
+    #help-title { text-style: bold; margin-bottom: 1; }
+    #help-cols  { width: auto; height: auto; }
+    .help-col   { width: 46; height: auto; padding: 0 1; }
+    #help-foot  { margin-top: 1; color: $text-muted; }
     '''
 
-    def __init__(self, help_text: str) -> None:
+    def __init__(self, left: str, right: str) -> None:
         super().__init__()
-        self._help_text = help_text
+        self._left, self._right = left, right
 
     def compose(self) -> ComposeResult:
         with Vertical(id='help-box'):
-            yield Static(self._help_text)
+            yield Static('dirrift — Keyboard Reference', id='help-title')
+            with Horizontal(id='help-cols'):
+                yield Static(self._left,  classes='help-col')
+                yield Static(self._right, classes='help-col')
+            yield Static('Press any key to close.', id='help-foot')
 
     def on_key(self, _event) -> None:
         self.dismiss()

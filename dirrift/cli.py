@@ -97,8 +97,13 @@ def _record(e: FileEntry) -> dict:
             'note': e.error or ''}
 
 
-def report(entries: list[FileEntry], fmt='tsv', file=sys.stdout) -> None:
-    """Non-interactive output — one line per file, parseable."""
+def report(entries: list[FileEntry], fmt='tsv', file=None) -> None:
+    """Non-interactive output — one line per file, parseable.
+
+    *file* is resolved at call time: binding ``sys.stdout`` as a default would
+    capture whatever stream existed at import.
+    """
+    file = file if file is not None else sys.stdout
 
     if fmt == 'json':
         import json

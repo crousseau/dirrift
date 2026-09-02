@@ -34,7 +34,10 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Static, Input, LoadingIndicator, ListView, ListItem
 
 from dirrift.file_diffs import find_diff_tool, available_diff_tools
-from dirrift.styling import Sty, sty, styled, pygments_theme
+from dirrift.styling import Sty, sty, styled, pygments_theme, as_plain
+from dirrift.utils import fmt_size
+
+MAX_SHOWN_PATHS = 200
 
 
 class HelpScreen(ModalScreen):
@@ -67,28 +70,46 @@ class ConfirmScreen(ModalScreen):
                  margin: 1 0; padding: 0 1; overflow-y: auto; }
     #file-list Static { color: $text-muted; }
     #buttons   { align-horizontal: right; margin-top: 1; }
+    #total { color: $text; margin: 0 0 1 0; }
     Button     { margin-left: 2; }
     '''
+    BINDINGS = [Binding('escape', 'dismiss_false', 'Cancel')]
 
-    def __init__(self, title: str, detail: str = '', action: str = 'Confirm', paths: list[str] | None = None) -> None:
+    def __init__(self, title: str, detail: str = '', action: str = 'Confirm',
+                 paths: list[str] | None = None, total_bytes: int | None = None,
+                 show_cancel: bool = True) -> None:
         super().__init__()
         self._title = title
         self._detail = detail
         self._action_label = action
         self._paths = paths or []
+        self._total_bytes = total_bytes
+        self._show_cancel = show_cancel
 
     def compose(self) -> ComposeResult:
         with Vertical(id='dialog'):
             yield Label(f'⚠  {self._title}')
             if self._detail:
-                yield Label(self._detail, id='detail')
+                yield Static(self._detail, id='detail', markup=False)
+            if self._total_bytes is not None:
+                yield Label(f'{len(self._paths):,} item(s), {fmt_size(self._total_bytes)}', id='total')
             if self._paths:
                 with ScrollableContainer(id='file-list'):
-                    for p in self._paths:
-                        yield Static(str(p))
+                    for p in self._paths[:MAX_SHOWN_PATHS]:
+                        yield Static(str(p), markup=False)
+                    if len(self._paths) > MAX_SHOWN_PATHS:
+                        hidden = len(self._paths) - MAX_SHOWN_PATHS
+                        yield Static(f'… and {hidden:,} more (not shown)', markup=False)
             with Horizontal(id='buttons'):
-                yield Button('Cancel', id='cancel', variant='default')
-                yield Button(self._action_label, id='confirm', variant='error')
+                if self._show_cancel:
+                    yield Button('Cancel', id='cancel', variant='default')
+                yield Button(self._action_label, id='confirm',
+                             variant='error' if self._show_cancel else 'primary')
+
+    def on_mount(self) -> None:
+        """Focus the non-destructive button: Enter must never delete anything."""
+        target = '#cancel' if self._show_cancel else '#confirm'
+        self.query_one(target, Button).focus()
 
     @on(Button.Pressed, '#confirm')
     def _yes(self) -> None:
@@ -98,6 +119,8 @@ class ConfirmScreen(ModalScreen):
     def _no(self) -> None:
         self.dismiss(False)
 
+    def action_dismiss_false(self) -> None:
+        self.dismiss(False)
 
 class LoadingScreen(ModalScreen):
     """Non-interactive overlay shown during long operations."""
@@ -181,7 +204,7 @@ class ScanOverlay(Vertical):
 
 class DiffToolScreen(ModalScreen[str | None]):
     """Pick or type a diff tool, then launch it against two files."""
-    BINDINGS = [Binding('escape', 'action_cancel', 'Cancel')]
+    BINDINGS = [Binding('escape', 'cancel', 'Cancel')]
     DEFAULT_CSS = '''
     DiffToolScreen { align: center middle; }
     #dt-dialog { background: $surface; border: round $accent; padding: 1 3; width: 70; height: auto; }
@@ -200,7 +223,8 @@ class DiffToolScreen(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         auto_label = f'auto: {self._auto}' if self._auto else 'auto (none found)'
         with Vertical(id='dt-dialog'):
-            yield Static(f'{styled("Diff:", Sty.ACCENT)} {self._left.name}  ↔  {self._right.name}')
+            yield Static(f'{styled("Diff:", Sty.ACCENT)} '
+                         f'{as_plain(self._left.name)}  ↔  {as_plain(self._right.name)}')
             yield Input(value=self._auto or '', placeholder='diff command…', id='dt-input')
             if self._tools:
                 yield Static(styled('Available tools (click to select):', Sty.MUTED))
@@ -248,11 +272,11 @@ class DiffOutputScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         n_lines = self._content.count('\n')
-        header  = (f'{styled(self._left.name, Sty.ST_LEFT)}  ↔  {styled(self._right.name, Sty.ST_RIGHT)}'
+        header  = (f'{as_plain(self._left.name, Sty.ST_LEFT)}  ↔  {as_plain(self._right.name, Sty.ST_RIGHT)}'
                    f'  {styled(f"{n_lines} lines", Sty.MUTED)}')
         syntax = Syntax(self._content, 'diff', theme=pygments_theme(self.app), line_numbers=True, word_wrap=False)
         with Vertical(id='diff-outer'):
             yield Static(header)
             with ScrollableContainer(id='diff-scroll'):
                 yield Static(syntax)
-            yield Static(styled('[q] close', Sty.MUTED))
+            yield Static(as_plain('[q] close', Sty.MUTED))

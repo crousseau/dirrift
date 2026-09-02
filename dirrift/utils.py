@@ -102,10 +102,10 @@ def resolve_workers(n: int) -> int:
     return cpus if n == 0 else n
 
 
-def on_device(path: Path, dev: int) -> bool:
-    """True when *path* lives on filesystem device *dev*."""
+def resolves_inside(path: Path, root: Path) -> bool:
+    """True when *path* fully resolves to a location under *root*."""
     try:
-        return path.stat().st_dev == dev
+        return path.resolve().is_relative_to(root.resolve())
     except OSError:
         return False
 

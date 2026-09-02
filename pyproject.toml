@@ -27,9 +27,9 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies    = [
-    "textual>=0.40",
-    "rich",
-    "polars>=0.20",
+    "textual>=0.40,<2.0",
+    "rich>=13",
+    "pyarrow>=14",
 ]
 
 [project.optional-dependencies]

@@ -33,6 +33,7 @@ import mimetypes
 
 from pathlib import Path
 
+from dirrift.utils import fmt_size, MIB, KIB
 
 DIFF_TOOL_ENV        = 'DIRRIFT_DIFF'
 DIFF_TOOL_CANDIDATES = ('delta', 'meld', 'code --diff', 'nvim -d', 'vimdiff', 'diff')
@@ -46,7 +47,10 @@ _TEXT_MIME_EXTRA = frozenset({
 })
 
 
-def is_text_file(path: Path, sample: int = 8192) -> bool:
+MAX_DIFF_BYTES = 8 * MIB        # difflib is O(n²)-ish on large inputs
+
+
+def is_text_file(path: Path, sample: int = 8 * KIB) -> bool:
     """Return True if *path* is safe to diff as text.
 
     Checks the OS MIME database first (covers ~1000 known types).
@@ -56,14 +60,25 @@ def is_text_file(path: Path, sample: int = 8192) -> bool:
     if mime is not None:
         return mime.startswith('text/') or mime in _TEXT_MIME_EXTRA
     try:
-        return b'\x00' not in path.read_bytes()[:sample]
+        with open(path, 'rb') as fh:
+            return b'\x00' not in fh.read(sample)
     except OSError:
         return False
 
 
-def builtin_diff(left: Path, right: Path) -> str:
-    """Unified diff via stdlib."""
+def builtin_diff(left: Path, right: Path, max_bytes: int = MAX_DIFF_BYTES) -> str:
+    """Unified diff via stdlib.
+
+    .. note::
+        Refuses inputs too large for difflib.
+    """
     try:
+        for p in (left, right):
+            size = p.stat().st_size
+            if size > max_bytes:
+                return (f'{p.name} is {fmt_size(size)} — larger than the '
+                        f'{fmt_size(max_bytes)} built-in diff limit.\n'
+                        f'Use an external tool: DIRRIFT_DIFF="vimdiff" or "meld".')
         l_lines = left.read_text(errors='replace').splitlines(keepends=True)
         r_lines = right.read_text(errors='replace').splitlines(keepends=True)
         return ''.join(difflib.unified_diff(l_lines, r_lines, fromfile=str(left), tofile=str(right)))

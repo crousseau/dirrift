@@ -20,10 +20,15 @@ Operations
 from __future__ import annotations
 
 import functools
+import json
+import os
 import shutil
+import stat
 from pathlib import Path
 
 from dirrift.hashing import hash_file
+from dirrift.model import Expected
+from dirrift.utils import dbg, tagged_name
 
 
 def _mutates(fn):
@@ -50,18 +55,42 @@ class FileOps:
     def dry_run(self) -> bool:
         return self._dry_run
 
-    def preflight(self, path: Path, expected_size: int | None = None,
-                  expected_mtime: float | None = None) -> str | None:
+    def preflight(self, pre: Expected) -> str | None:
         """Verify file exists and hasn't changed.  Returns error string or None."""
         try:
-            st = path.stat()
-        except OSError:
-            return f'gone: {path.name}'
-        if expected_size is not None and st.st_size != expected_size:
-            return f'size changed: {path.name} ({expected_size} → {st.st_size})'
-        if expected_mtime is not None and abs(st.st_mtime - expected_mtime) > 0.01:
-            return f'mtime changed: {path.name}'
+            st = pre.path.lstat()
+        except FileNotFoundError:
+            return None if not pre.must_exist else f'gone: {pre.path.name}'
+        except OSError as exc:
+            return f'unreadable: {pre.path.name} ({exc})'
+        if not pre.must_exist:
+            return f'destination appeared: {pre.path.name}'          # data-loss guard
+        if stat.S_ISDIR(st.st_mode):
+            return f'is a directory: {pre.path.name}'
+        if pre.size is not None and pre.size >= 0 and st.st_size != pre.size:  # size < 0 == "unknown size" sentinel
+            return f'size changed: {pre.path.name} ({pre.size} → {st.st_size})'
+        if pre.mtime is not None and abs(st.st_mtime - pre.mtime) > 0.01:
+            return f'mtime changed: {pre.path.name}'
         return None
+
+    def preflight_all(self, checks: tuple[Expected, ...]) -> str | None:
+        for pre in checks:
+            err = self.preflight(pre)
+            if err is not None:
+                return err
+        return None
+
+    @_mutates
+    def journal_conflict(self, record: dict, journal: Path) -> None:
+        """Append one JSON line describing a parked conflict.
+
+        A log of what happened, not a live index: if the files are renamed later
+        the journal does not follow them.  Filenames carry the tags precisely so
+        that the journal is never load-bearing.
+        """
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        with open(journal, 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + '\n')
 
     @_mutates
     def delete(self, path: Path) -> None:
@@ -69,32 +98,74 @@ class FileOps:
         path.unlink()
 
     @_mutates
-    def copy(self, src: Path, dst: Path, verify_hash: str | None = None) -> None:
-        """Copy *src* → *dst*
-        - atomically via temp file
-        - with optional hash verify.
+    def prune_empty_dirs(self, start: Path, stop_at: Path) -> list[Path]:
+        """Remove *start*, then its ancestors, while they are empty.
+
+        Stops below ``stop_at`` (the scan root is never removed) and at the first
+        non-empty directory.  Uses ``rmdir``, which cannot remove a non-empty
+        directory — the safety property is enforced by the kernel, not by us.
+
+        Returns the directories removed, child → parent.
+        """
+        removed: list[Path] = []
+        root = stop_at.resolve()
+        current = start
+        while True:
+            try:
+                here = current.resolve()
+            except OSError:
+                break
+            if here == root or not here.is_relative_to(root):  # stop at root or outside of root
+                break
+            try:
+                current.rmdir()  # Try to remove the directory; will fail if not empty
+            except OSError:
+                break
+            removed.append(current)
+            current = current.parent
+        return removed
+
+    @_mutates
+    def copy(self, src: Path, dst: Path, verify_hash: str | None = None, *, follow_symlinks: bool = True) -> None:
+        """Copy *src* → *dst* atomically via a temp file, with optional hash verify.
+
+        When *follow_symlinks* is False a symlink is reproduced as a symlink:
+        under ``--symlinks never`` the compared content **is** the link target
+        string, so materialising the target here would resolve a difference the
+        user never saw.
 
         .. WARNING::
             DISK MUTATION.
         """
         dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_suffix(dst.suffix + '.dirrift_tmp')
+        tmp = dst.with_name(dst.name + '.dirrift_tmp')   # (WARNING: with_suffix fails on dotfiles)
         try:
-            shutil.copy2(src, tmp)
-            src_st, tmp_st = src.stat(), tmp.stat()
-            if src_st.st_size != tmp_st.st_size:
-                raise OSError(f'size mismatch: src={src_st.st_size} dst={tmp_st.st_size}')
-            if verify_hash:
-                src_h = hash_file(src, verify_hash)
-                dst_h = hash_file(tmp, verify_hash)
-                if src_h != dst_h:
-                    raise OSError(f'hash mismatch after copy: {src_h} != {dst_h}')
-            tmp.rename(dst)
+            if not follow_symlinks and src.is_symlink():
+                target = os.readlink(src)
+                os.symlink(target, tmp)           # reproduce the link itself
+                if os.readlink(tmp) != target:          # cheap equivalent of hash verify
+                    raise OSError('symlink target mismatch after copy')
+            else:
+                shutil.copy2(src, tmp)
+                src_st, tmp_st = src.stat(), tmp.stat()
+                if src_st.st_size != tmp_st.st_size:
+                    raise OSError(f'size mismatch: src={src_st.st_size} dst={tmp_st.st_size}')
+                if verify_hash:
+                    src_h = hash_file(src, verify_hash)
+                    dst_h = hash_file(tmp, verify_hash)
+                    if src_h != dst_h:
+                        raise OSError(f'hash mismatch after copy: {src_h} != {dst_h}')
+            os.replace(tmp, dst)   # atomic replace; Path.rename() fails on Windows if dst exists
         finally:
-            tmp.unlink(missing_ok=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:                       # must not mask the real failure
+                dbg(f'copy: could not remove {tmp}: {exc}')
 
     @_mutates
-    def keep_both(self, left: Path, right: Path, verify_hash: str | None = None) -> tuple[Path, Path]:
+    def keep_both(self, left: Path, right: Path, verify_hash: str | None = None, *,
+                  tags: tuple[str, str] = ('LEFT', 'RIGHT'),
+                  follow_symlinks: bool = True) -> tuple[Path, Path]:
         """
         Rename both conflicting versions with side suffixes and cross-copy.
 
@@ -108,18 +179,21 @@ class FileOps:
 
         Returns (left_tagged, right_tagged).
         """
-        def _suffixed(p: Path, tag: str) -> Path:
-            return p.with_name(f'{p.stem}.{tag}{p.suffix}')
 
-        l_tagged = _suffixed(left,  'LEFT')
-        r_tagged = _suffixed(right, 'RIGHT')
-
-        # rename originals
-        left.rename(l_tagged)
-        right.rename(r_tagged)
-
-        # cross-copy so both sides have both versions
-        self.copy(l_tagged, r_tagged.parent / l_tagged.name, verify_hash=verify_hash)
-        self.copy(r_tagged, l_tagged.parent / r_tagged.name, verify_hash=verify_hash)
-
-        return l_tagged, r_tagged
+        l_tag, r_tag = tagged_name(left, tags[0]), tagged_name(right, tags[1])
+        for t in (l_tag, r_tag, right.parent / l_tag.name, left.parent / r_tag.name):
+            if t.exists() or t.is_symlink():
+                raise OSError(f'refusing to overwrite existing {t.name}')
+        left.rename(l_tag)
+        try:
+            right.rename(r_tag)
+        except OSError: # rollback left rename on error
+            l_tag.rename(left)
+            raise
+        try:
+            self.copy(l_tag, right.parent / l_tag.name, verify_hash=verify_hash, follow_symlinks=follow_symlinks)
+            self.copy(r_tag, left.parent  / r_tag.name, verify_hash=verify_hash, follow_symlinks=follow_symlinks)
+        except OSError:
+            dbg(f'keep_both: copies failed, tree left with {l_tag.name}/{r_tag.name}')
+            raise  # FIXME: renames are NOT rolled back -> document
+        return l_tag, r_tag

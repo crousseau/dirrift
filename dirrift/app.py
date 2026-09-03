@@ -81,7 +81,7 @@ HELP_RIGHT = '''\
   ?               this help
   q               quit
 
-[dim]Every action confirms first, re-checks size and
+[dim]Every action confirms first, re-checks size and \
 mtime, and skips anything that changed.[/dim]
 '''
 

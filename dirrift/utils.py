@@ -110,6 +110,24 @@ def resolves_inside(path: Path, root: Path) -> bool:
         return False
 
 
+def same_object(a: os.stat_result, b: os.stat_result) -> bool:
+    """True when two ``stat`` results describe one object on disk.
+
+    ``(st_dev, st_ino)`` settles it within one mount — this catches the same
+    directory given twice, bind mounts and followed symlinks.  Two mounts of
+    one NFS export report *different* ``st_dev`` for the same inode, so equal
+    inode numbers **and** equal ``st_ctime_ns`` also count: ctime is set by the
+    kernel on every change and no copy tool can preserve it, so an independent
+    copy that matches both is not a realistic coincidence.  Inode 0 (synthetic,
+    some FUSE/SMB filesystems) carries no information and is not compared.
+
+    A false positive only ever *refuses* an action — the safe direction.
+    """
+    if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino):
+        return True
+    return a.st_ino != 0 and a.st_ino == b.st_ino and a.st_ctime_ns == b.st_ctime_ns
+
+
 def posix_join(prefix: str, name: str) -> str:
     """Join a root-relative directory prefix and an entry name, POSIX-separated."""
     rel = f'{prefix}/{name}' if prefix else name

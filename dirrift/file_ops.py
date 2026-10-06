@@ -19,6 +19,7 @@ Operations
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
@@ -28,7 +29,51 @@ from pathlib import Path
 
 from dirrift.hashing import hash_file
 from dirrift.model import Expected
-from dirrift.utils import dbg, tagged_name
+from dirrift.utils import dbg, same_object, tagged_name
+from dirrift.exceptions import AliasError
+
+
+@contextlib.contextmanager
+def _raw_fd(path: Path, flags: int):
+    """``os.open`` as a context manager.  Unlike ``open()``, works on directories."""
+    fd = os.open(path, flags)          # outside the try: if this raises there is nothing to close
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _fsync_file(path: Path) -> None:
+    """Flush *path*'s data and inode to stable storage.  Raises on failure.
+
+    ``os.replace`` is atomic for the *name*, not for the *data*: on XFS (and
+    btrfs, and ext4 with ``noauto_da_alloc``) a crash shortly after the rename
+    can leave the new name pointing at a zero-length file.  For an overwrite
+    that means the old version is gone and the new one never arrived.
+
+    Read-only on purpose: ``copy2`` has already copied the source's mode, so a
+    0444 source gives a 0444 temp file that ``O_RDWR`` could not reopen.
+    POSIX fsync does not care how the descriptor was opened.
+    """
+    if os.name == 'nt':                # FlushFileBuffers needs a writable handle — see above
+        return
+    with _raw_fd(path, os.O_RDONLY) as fd:
+        os.fsync(fd)
+
+
+def _fsync_dir(path: Path) -> None:
+    """Make a rename/create inside *path* durable.  Best effort, never raises.
+
+    By the time this runs the rename has happened; there is nothing to roll
+    back, so a failure (some network filesystems refuse) is logged, not fatal.
+    """
+    if os.name == 'nt':                # directories cannot be opened this way
+        return
+    try:
+        with _raw_fd(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)) as fd:
+            os.fsync(fd)
+    except OSError as exc:
+        dbg(f'fsync({path}) failed: {exc}')
 
 
 def _mutates(fn):
@@ -93,9 +138,28 @@ class FileOps:
             fh.write(json.dumps(record, ensure_ascii=False) + '\n')
 
     @_mutates
-    def delete(self, path: Path) -> None:
-        """Unlink *path*.  ⚠ DISK MUTATION."""
+    def delete(self, path: Path, twin: Path | None = None) -> None:
+        """Unlink *path*.  ⚠ DISK MUTATION.
+
+        *twin* is the copy that justifies the delete — the other side of an
+        IDENTICAL pair.  When given, refuse if *path* and *twin* are the same
+        directory entry seen twice (bind mount, double NFS mount, followed
+        symlink), and verify afterwards that *twin* survived.
+
+        Hard links are fine: two entries in two different directories sharing
+        an inode lose nothing when one goes, so the test is on the *parent
+        directories*, not on the files.
+        """
+        if twin is not None:
+            try:
+                same_dir = same_object(os.stat(path.parent), os.stat(twin.parent))
+            except OSError as exc:
+                raise OSError(f'cannot verify the other copy of {path.name}: {exc}') from exc
+            if same_dir:
+                raise AliasError(f'{path} and {twin} are the same file seen twice — deleting one would delete both')
         path.unlink()
+        if twin is not None and not os.path.lexists(twin):
+            raise AliasError(f'{twin} disappeared when {path} was deleted — the two trees share storage; batch stopped')
 
     @_mutates
     def prune_empty_dirs(self, start: Path, stop_at: Path) -> list[Path]:
@@ -139,6 +203,9 @@ class FileOps:
         """
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + '.dirrift_tmp')   # (WARNING: with_suffix fails on dotfiles)
+        # A leftover from a killed run may be a *symlink*; copy2 would write
+        # through it to wherever it points.  Our own temp name — always safe to drop.
+        tmp.unlink(missing_ok=True)
         try:
             if not follow_symlinks and src.is_symlink():
                 target = os.readlink(src)
@@ -155,7 +222,9 @@ class FileOps:
                     dst_h = hash_file(tmp, verify_hash)
                     if src_h != dst_h:
                         raise OSError(f'hash mismatch after copy: {src_h} != {dst_h}')
+                _fsync_file(tmp)   # data on disk BEFORE the name points at it
             os.replace(tmp, dst)   # atomic replace; Path.rename() fails on Windows if dst exists
+            _fsync_dir(dst.parent) # …and the rename itself survives a crash
         finally:
             try:
                 tmp.unlink(missing_ok=True)
@@ -196,4 +265,6 @@ class FileOps:
         except OSError:
             dbg(f'keep_both: copies failed, tree left with {l_tag.name}/{r_tag.name}')
             raise  # FIXME: renames are NOT rolled back -> document
+        _fsync_dir(left.parent)            # the two renames (copies already synced theirs)
+        _fsync_dir(right.parent)
         return l_tag, r_tag

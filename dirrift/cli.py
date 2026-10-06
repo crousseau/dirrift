@@ -299,8 +299,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # ── non-interactive (`--report` or not a TTY) ─────────────────────────
     if opts.report or not sys.stdout.isatty():
-        session = ComparisonSession(Config.from_args(opts))
         try:
+            session = ComparisonSession(Config.from_args(opts))
             session.open_cache()
             warning = session.resolve_algo()
         except DirriftError as exc:          # both CacheFormatError and CacheAlgoError
@@ -319,8 +319,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # ── interactive comparison ────────────────────────────────────────────
     file_ops = FileOps(dry_run=opts.dry_run)
+    try:
+        session = ComparisonSession(Config.from_args(opts))
+    except DirriftError as exc:              # e.g. the same tree given twice
+        print(f'error: {exc}', file=sys.stderr)
+        return 2
     from dirrift.app import DirRift
-    session = ComparisonSession(Config.from_args(opts))
     app = DirRift(session=session, file_ops=file_ops)
     app.run()
     return app.return_code or 0

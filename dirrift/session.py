@@ -1,17 +1,19 @@
 # FIXME: missing header
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from dirrift.exceptions import DirriftError
 from dirrift.hashing import HashCache, load_cache, resolve_cache_algo
 from dirrift.model import FileEntry, ScannedFile, SymlinkMode
 from dirrift.patterns import PathRules
 from dirrift.scanner import DirScanner, _detect_overlap, compare_directories
-from dirrift.utils import dbg, resolve_workers
+from dirrift.utils import dbg, resolve_workers, same_object
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,24 @@ class Config:
         return self.symlinks is not SymlinkMode.NEVER
 
 
+def _refuse_same_tree(left: Path, right: Path) -> None:
+    """Comparing a directory with itself reports every file IDENTICAL.
+
+    Deleting "the duplicate" then deletes the only copy.  ``resolve()`` already
+    folds symlinks and ``..``; ``same_object`` also catches bind mounts and the
+    same NFS export mounted twice.  Nested roots are a different, supported case
+    (``_detect_overlap``).
+    """
+    try:
+        sl, sr = os.stat(left), os.stat(right)
+    except OSError:
+        return                       # the scanner reports an unreadable root itself
+    if same_object(sl, sr):
+        raise DirriftError(f'{left} and {right} are the same directory '
+                           f'(same inode — symlink, bind mount or second mount of one share).\n'
+                           f'       Comparing it with itself would report every file as identical.')
+
+
 class ComparisonSession:
     """Cache lifecycle, scanners and comparison. Purely frontend agnostic, no I/O or output formatting."""
 
@@ -75,6 +95,7 @@ class ComparisonSession:
         self.cache: HashCache | None = None
         self.cache_disabled = False        # rejected once → do not reload on rescan
 
+        _refuse_same_tree(cfg.left, cfg.right)
         excl_left, excl_right = _detect_overlap(cfg.left, cfg.right)
         self.excl_left, self.excl_right = excl_left, excl_right
         # One PathRules per scanner: `hits` is mutated during the walk and the

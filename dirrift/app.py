@@ -19,16 +19,16 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import Header, Static, DataTable, Footer
 
-from dirrift.model import (FileEntry, DirNode, ViewMode, SORT_KEYS, FileStatus,
-                           BAR_ORDER, BAR_WIDTH, BAR_STYLES, STATUS_ORDER,
+from dirrift.model import (FileEntry, DirNode, ViewMode, SORT_KEYS, FileStatus, STATUS_ORDER,
                            STATUS_STYLE, STATUS_ICON, COL_KEYS, BatchTask, Side, FileKind, SUMMARY_GLYPHS, Expected)
 from dirrift.file_ops import FileOps
+from dirrift.summary import delete_breakdown, overwrite_warning, selection_notes, similarity_bar, subset_relation
 from dirrift.file_diffs import is_text_file, _TUI_PROGS, _GUI_PROGS, builtin_diff
 from dirrift.screens import (ScanOverlay, LoadingScreen, InputModal, HelpScreen, ConfirmScreen,
                              DiffToolScreen, DiffOutputScreen)
 from dirrift.styling import set_theme, styled, Sty, sty, as_plain, fmt
 from dirrift.utils import dbg, fmt_size, fmt_mtime, tagged_name
-from dirrift.exceptions import DirriftError
+from dirrift.exceptions import DirriftError, AliasError
 
 if TYPE_CHECKING:
     from dirrift.session import ComparisonSession
@@ -86,6 +86,7 @@ mtime, and skips anything that changed.[/dim]
 '''
 
 STALE = '\x00stale:'  # Sentinel prefix for stale rows
+ABORTED = '\x00aborted'  # Sentinel for tasks never attempted because the batch was stopped
 _ACTIONABLE_KINDS = frozenset({FileKind.REGULAR, FileKind.SYMLINK})
 
 
@@ -516,6 +517,8 @@ class DirRift(App):
             styled(f'→ {c[FileStatus.RIGHT_ONLY]}', Sty.ST_RIGHT),
             styled(f'≡ {c[FileStatus.IDENTICAL]}', Sty.ST_SAME),
         ])
+        if c[FileStatus.ERROR]:
+            parts.append(styled(f'✗ {c[FileStatus.ERROR]}', Sty.ST_ERROR))
         parts.append(self._similarity_bar(c, total))
         subset = self._subset_relation()
         if subset:
@@ -530,25 +533,9 @@ class DirRift(App):
         self._set_summary('  '.join(parts))
 
     @staticmethod
-    def _similarity_bar(counts: Counter, total: int) -> str:  # FIXME: rounds 1-100000 to 0
-        """Colored proportional bar showing status breakdown."""
-        if total == 0:
-            return ''
-        parts: list[str] = []
-        assigned = 0
-        for i, status in enumerate(BAR_ORDER):
-            n = counts.get(status, 0)
-            if i < len(BAR_ORDER) - 1:
-                width = max(1, round(n / total * BAR_WIDTH)) if n else 0  # Do not round to 0 to avoid masking
-                assigned += width
-            else:
-                width = max(0, BAR_WIDTH - assigned)  # last segment gets remainder
-            if width > 0:
-                role, char = BAR_STYLES[status]
-                parts.append(styled(char * width, role))
-
-        pct = int(counts.get(FileStatus.IDENTICAL, 0) / total * 100) if total else 0
-        return ''.join(parts) + f' {pct}%≡'
+    def _similarity_bar(counts: Counter, total: int) -> str:
+        """Colored proportional bar showing status breakdown — see ``summary``."""
+        return similarity_bar(counts, total)
 
     # ── table ─────────────────────────────────────────────────────────────
     def _rebuild_table(self) -> None:
@@ -583,18 +570,8 @@ class DirRift(App):
         self._refresh_info_bar()
 
     def _subset_relation(self) -> str | None:
-        """Detect when one tree is a perfect subset of the other."""
-        c = Counter(e.status for e in self._all)
-        if c[FileStatus.DIFFERENT]:
-            return None  # any diff breaks subset relation
-        left_only, right_only = c[FileStatus.LEFT_ONLY], c[FileStatus.RIGHT_ONLY]
-        if not left_only and not right_only:
-            return styled('≡ IDENTICAL TREES', Sty.OK)
-        if not left_only:
-            return styled(f'L ⊆ R  (left is a subset, {right_only} extra in right)', Sty.ST_RIGHT)
-        if not right_only:
-            return styled(f'R ⊆ L  (right is a subset, {left_only} extra in left)', Sty.ST_LEFT)
-        return None
+        """Detect when one tree is a perfect subset of the other — see ``summary``."""
+        return subset_relation(Counter(e.status for e in self._all))
 
     def _sort_visible(self) -> None:
         """Sort self._visible according to current sort column and direction."""
@@ -984,15 +961,22 @@ class DirRift(App):
             total = len(tasks)
             self.call_from_thread(self._show_scan_overlay, f'⏳ {op_name} {total} file(s)…')
             done_count, lock = [0], threading.Lock()
+            abort = threading.Event()     # set once the trees turn out to share storage
 
             def _worker(idx_task: tuple[int, BatchTask]) -> tuple[int, bool, str | None]:
                 idx, task = idx_task
+                if abort.is_set():
+                    return idx, False, ABORTED
                 err = self._file_ops.preflight_all(task.checks)
                 if err:
                     return idx, False, f'{STALE}{err}'
                 try:
                     task.execute()
                     return idx, True, None
+                except AliasError as exc:
+                    abort.set()           # every remaining delete would hit the same thing
+                    dbg(f'{op_name} ABORTED: {task.label}: {exc}')
+                    return idx, False, f'{task.label}: {exc}'
                 except (OSError, RuntimeError) as exc:
                     dbg(f'{op_name} fail: {task.label}: {exc}')
                     return idx, False, f'{task.label}: {exc}'
@@ -1034,7 +1018,7 @@ class DirRift(App):
                       results: list[tuple[int, bool, str | None]],
                       verb_past: str, n_pruned: int = 0) -> None:
         """Apply on_success callbacks & show summary (main thread only)."""
-        ok = fail = stale = 0
+        ok = fail = stale = aborted = 0
         errors: list[str] = []
         for (_, success, error), task in zip(results, tasks):
             if success:
@@ -1044,6 +1028,8 @@ class DirRift(App):
                     dbg(f'on_success failed for {task.label}: {exc!r}')
                     errors.append(f'{task.label}: bookkeeping failed ({exc})')
                 ok += 1
+            elif error == ABORTED:
+                aborted += 1
             elif error and error.startswith(STALE):
                 stale += 1
             else:
@@ -1066,8 +1052,17 @@ class DirRift(App):
             msg += '  ' + styled(f'⚠ {stale} changed — skipped', Sty.WARN)
         if fail:
             msg += '  ' + styled(f'✗ {fail} failed', Sty.ERR)
+        if aborted:
+            msg += '  ' + styled(f'⛔ stopped — {aborted} not attempted', Sty.ERR)
         self._set_summary(msg)
-        if errors:
+        if aborted:
+            self.push_screen(ConfirmScreen('Batch stopped: both sides are the same storage',
+                                           detail=(f'{aborted:,} remaining operation(s) were not attempted.\n'
+                                                   f'The left and right copies of a file turned out to be one file '
+                                                   f'(bind mount, second mount of one share, or a followed symlink). '
+                                                   f'Rescan, and check the two roots before deleting anything else.'),
+                                           paths=errors[:200], action='OK', show_cancel=False))
+        elif errors:
             self.push_screen(ConfirmScreen(f'{fail} operation(s) failed',
                                            paths=errors[:200], action='OK', show_cancel=False))
 
@@ -1148,19 +1143,34 @@ class DirRift(App):
             return
         paths = [str(p) for _, p in deletable]
         total = self._sum_sizes(e.side_size(side) for e, _ in deletable)
-        detail = 'Empty directories will also be removed.' if self._prune_empty else ''
+        entries = [e for e, _ in deletable]
+        lines = delete_breakdown(entries, side) + self._selection_notes(entries, refused)
+        if self._prune_empty:
+            lines.append('Empty directories will also be removed.')
+        detail = '\n'.join(lines)
         title = f'Permanently delete {len(paths)} file(s) from {styled(side.label, Sty.ACCENT)}?'
         self.push_screen(ConfirmScreen(title, detail, action='Delete',
                                        paths=paths, total_bytes=total),
                          callback=lambda ok: ok and self._do_delete(deletable, side))
 
+    def _selection_notes(self, entries: list[FileEntry], refused: int) -> list[str]:
+        """Confirm-dialog caveats about the selection — see ``summary.selection_notes``."""
+        shown = {v.rel_path for v in self._visible if isinstance(v, FileEntry)}
+        n_hidden = sum(1 for e in entries if e.rel_path not in shown)
+        return selection_notes(n_hidden=n_hidden, n_refused=refused)
+
     def _do_delete(self, items: list[tuple[FileEntry, Path]], side: Side) -> None:
-        tasks = [BatchTask(
-            entry=e, checks=(Expected.of_side(e, side),),
-            execute=partial(self._file_ops.delete, p),
-            on_success=partial(self._clear_side, e, side),
-            label=p.name, prune_from=p.parent,
-        ) for e, p in items]
+        tasks = []
+        for e, p in items:
+            # An IDENTICAL entry is deleted *because* the other side has it.  That
+            # twin must still be exactly as scanned (a stat, not a re-hash), and
+            # must not be this very file seen through a second path.
+            twin = e.side_path(side.other) if e.status is FileStatus.IDENTICAL else None
+            checks = (Expected.of_side(e, side),)
+            if twin is not None:
+                checks += (Expected.of_side(e, side.other),)
+            tasks.append(BatchTask(entry=e, checks=checks, execute=partial(self._file_ops.delete, p, twin=twin),
+                                   on_success=partial(self._clear_side, e, side), label=p.name, prune_from=p.parent))
         self._start_batch(tasks, f'Deleting from {side.label}', 'deleted')
 
     def _prune_after_batch(self, tasks: list[BatchTask],
@@ -1324,7 +1334,8 @@ class DirRift(App):
             return
         paths = self._format_transfers(resolvable)
         title = f'Keep {styled(keep.label, Sty.ACCENT)}, overwrite {lose.label} ({len(paths)} file(s))?'
-        detail = f'{refused} non-regular file(s) will be skipped.' if refused else ''
+        entries = [e for e, _, _ in resolvable]
+        detail = '\n'.join(overwrite_warning(lose) + self._selection_notes(entries, refused))
         total = self._sum_sizes(e.side_size(keep) for e, _, _ in resolvable)
         self.push_screen(ConfirmScreen(title, detail, action='Overwrite',
                                        paths=paths, total_bytes=total),

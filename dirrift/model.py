@@ -153,12 +153,15 @@ def cache_columns(algo: str) -> tuple[str, str, str, str]:
 # ── constants for the similarity bar ─────────────────────────────────────────
 BAR_WIDTH = 30
 BAR_STYLES: dict[FileStatus, tuple[Sty, str]] = {
+    FileStatus.ERROR:      (Sty.ST_ERROR, '█'),
     FileStatus.IDENTICAL:  (Sty.ST_SAME,  '░'),
     FileStatus.DIFFERENT:  (Sty.ST_DIFF,  '█'),
     FileStatus.LEFT_ONLY:  (Sty.ST_LEFT,  '█'),
     FileStatus.RIGHT_ONLY: (Sty.ST_RIGHT, '█'),
 }
-BAR_ORDER = (FileStatus.DIFFERENT, FileStatus.LEFT_ONLY,
+#: errors first and red; IDENTICAL last, because it takes the remainder —
+#: anything not listed here would silently be painted as identical.
+BAR_ORDER = (FileStatus.ERROR, FileStatus.DIFFERENT, FileStatus.LEFT_ONLY,
              FileStatus.RIGHT_ONLY, FileStatus.IDENTICAL)
 
 # ── dataclasses ──────────────────────────────────────────────────────────────

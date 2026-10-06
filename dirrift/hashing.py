@@ -21,14 +21,16 @@ sentinel to ``FileStatus.ERROR`` — two cancelled sides must never compare equa
 
 Cache
 -----
-``HashCache`` — CSV-backed digest store.  The input format is *not* controlled
-by dirrift, so columns are located by name from an alias table (rather than by
-position), values are read as text and normalised, and the hash algorithm is
-inferred from the column name, then from digest width, then by reproducing a
-handful of digests from files still present on disk (``check_algo``).
+The main object it ``HashCache``, the CSV-backed digest store. However,
+ the input CSV is *not* controlled by dirrift, so loading is split by concern:
 
-Keys are ``(path, size)`` mapping to ``(raw ns timestamp, digest)``.  The mtime
-quantum is inferred from the source column's unit and decimal precision.
+``CacheSchema``       — which column is path/hash/size/mtime
+``CacheCsvReader``    — file → plain columns, tolerating a ragged tail
+``RaggedRowRepairer`` — recovers rows a separator-in-a-path broke
+``MtimeCodec``        — the source column's time unit and comparison tolerance
+``PathKeyer``         — live filesystem path ↔ cache key, honouring --cache-root
+``CacheAlgoProber``   — digest width → column name → reproduce-from-disk
+``HashCache``         — composes the above; owns the (path, size) → digest map
 """
 from __future__ import annotations
 
@@ -427,8 +429,141 @@ def _hash_and_update(entries: dict[str, FileEntry], to_hash: list[tuple[Side, st
             entry.status, entry.error = FileStatus.DIFFERENT, None
 
 
-class HashCacheInfo:
-    """Row-level outcomes from one _load() call — used for dbg() and n_bad_rows."""
+# ═══════════════════════════════════════════════════════════════════════════
+#  Cache loading — schema, mtime units, path keys, ragged-row repair
+# ═══════════════════════════════════════════════════════════════════════════
+
+@dataclass(frozen=True)
+class CacheSchema:
+    """Which column plays which role in one cache CSV.
+
+    Resolved once at load time; every later lookup by name (``_col_path`` and
+    friends in the old design) becomes a plain attribute read.
+    """
+    columns:   tuple[str, ...]
+    col_path:  str
+    col_hash:  str
+    col_size:  str
+    col_mtime: str | None
+    algo_hint: str | None
+
+    @classmethod
+    def sniff(cls, columns: list[str], source: Path, *, quiet: bool = False) -> CacheSchema:
+        """Resolve column roles by name.  Raises if path/hash/size is missing."""
+        col_path  = _find_column(columns, _PATH_ALIASES)
+        col_hash  = _find_column(columns, _HASH_ALIASES)
+        col_size  = _find_column(columns, _SIZE_ALIASES)
+        col_mtime = _find_column(columns, _MTIME_ALIASES)
+        if col_size is None:
+            raise CacheFormatError(f'{source}: cannot find a size column in {columns}')
+        if col_path is None or col_hash is None:
+            raise CacheFormatError(f'{source}: cannot find a path and a hash column in {columns}')
+        algo_hint = _algo_from_column_name(col_hash)
+        if not quiet:
+            dbg(f'HashCache columns: path={col_path!r} hash={col_hash!r} '
+                f'size={col_size!r} mtime={col_mtime!r} hint={algo_hint}')
+        return cls(tuple(columns), col_path, col_hash, col_size, col_mtime, algo_hint)
+
+    @classmethod
+    def empty(cls) -> CacheSchema:
+        """Schema for a brand-new, not-yet-loaded writable cache."""
+        return cls.sniff(list(CACHE_COLUMNS), source=Path('<new cache>'), quiet=True)
+
+    @property
+    def path_index(self) -> int:
+        return self.columns.index(self.col_path)
+
+    def pyarrow_types(self) -> dict[str, pa.DataType]:
+        """Force every column to string.
+
+        Otherwise Arrow's type inference drops the leading zeros of an
+        all-digit xxh64 digest, or trips on a column mixing int- and
+        float-looking mtimes.
+        """
+        return {c: pa.string() for c in self.columns}
+
+
+@dataclass
+class MtimeCodec:
+    """Converts between a cache's native mtime representation and ns.
+
+    The comparison tolerance is two-sided: a foreign producer may have rounded
+    where dirrift would truncate, so a cache holding whole seconds matches a
+    file rewritten within ±1 s at the same size.  ``tolerance_ns == 0`` means
+    the cache has no mtime column at all — path and size alone decide a hit.
+    """
+    scale_ns:     int = 1_000_000_000     # native unit → ns multiplier
+    decimals:     int = 1                 # fractional digits to write back
+    tolerance_ns: int = 0
+
+    @classmethod
+    def unchecked(cls) -> MtimeCodec:
+        return cls(tolerance_ns=0)
+
+    @classmethod
+    def from_samples(cls, values: list) -> MtimeCodec:
+        scale = _mtime_to_ns_scale(values)
+        decimals = _mtime_decimals(values)
+        return cls(scale_ns=scale, decimals=decimals,
+                   tolerance_ns=max(1, scale // (10 ** decimals)))
+
+    def to_ns(self, value) -> int | None:
+        return _to_ns(value, self.scale_ns)
+
+    def format(self, mtime_ns: int) -> str:
+        """Render ns back into the source column's unit and precision."""
+        if self.scale_ns == 1:
+            return str(mtime_ns)
+        return f'{mtime_ns / self.scale_ns:.{self.decimals}f}'
+
+    def matches(self, a_ns: int, b_ns: int) -> bool:
+        return self.tolerance_ns == 0 or abs(a_ns - b_ns) <= self.tolerance_ns
+
+
+class PathKeyer:
+    """Maps a live filesystem path to cache keys, and a cache key back to a path.
+
+    ``--cache-root`` is applied here, at the lookup boundary, never by
+    rewriting the loaded rows — doing that once produced
+    ``/mnt/nas/mnt/nas/photos``.
+    """
+
+    def __init__(self, cache_root: Path | None = None) -> None:
+        root = cache_root.resolve() if cache_root else None
+        self._root_prefix = str(root).rstrip(os.sep) + os.sep if root is not None else None
+        self.paths_absolute = True     # refined by detect_style() once real paths are seen
+
+    @property
+    def has_root(self) -> bool:
+        return self._root_prefix is not None
+
+    def detect_style(self, files: list[str]) -> None:
+        """Infer whether the cache's own paths are absolute, from a sample."""
+        sample = list(islice((f for f in files if f), 64))
+        if not sample:
+            return
+        self.paths_absolute = sum(
+            1 for f in sample if f.startswith(('/', os.sep)) or (len(f) > 1 and f[1] == ':')
+        ) > len(sample) // 2
+
+    def key_paths(self, path: Path) -> tuple[str, ...]:
+        """Candidate cache keys for a live absolute path."""
+        s = str(path)               # Path caches this after the first call
+        if self._root_prefix is not None and s.startswith(self._root_prefix):
+            rel = s[len(self._root_prefix):]
+            return (s, rel) if self.paths_absolute else (rel, s)
+        return (s,)
+
+    def abs_path(self, key_path: str) -> Path:
+        """Cache key → absolute path (spot-checks only; not a hot path)."""
+        if self._root_prefix is None or key_path.startswith((os.sep, '/')):
+            return Path(key_path)
+        return Path(self._root_prefix + key_path)
+
+
+@dataclass
+class CacheLoadStats:
+    """Row-level outcomes from one load — feeds ``n_bad_rows`` and the debug log."""
     n_ragged_repaired: int = 0
     n_ragged_dropped: int = 0
     n_no_path: int = 0
@@ -441,68 +576,88 @@ class HashCacheInfo:
         return self.n_ragged_dropped + self.n_no_path + self.n_bad_digest + self.n_bad_size + self.n_bad_mtime
 
 
-class HashCache:
-    """Cache of file hashes loaded from CSV.
+class RaggedRowRepairer:
+    """Recovers rows pyarrow rejected as ragged, when the path column is last.
 
-    Columns are located by name (see the ``*_ALIASES`` tables), not by position:
-    the file may have been produced by another tool.  A path column and a hash
-    column are required; size and mtime are optional but a cache without them
-    can only be trusted if the files never change.
-
-    A cached digest is returned only when path and size match exactly and mtime
-    matches within one quantum of the source column's precision.  The tolerance
-    is two-sided because a foreign producer may have rounded where we truncate;
-    a cache holding whole seconds therefore matches a file rewritten within ±1 s
-    at the same size.  Rebuild such caches rather than relying on them across
-    active writes.
-
-    Set ``writable=True`` to record newly computed digests for later flush via
-    ``save_updates()``.  ``verify_integrity()`` detects external modification.
+    A stray separator inside the final column (typically the path) makes a row
+    parse with too many fields.  Merging the overflow back into that column
+    repairs it without shifting any earlier field.  A repaired row is only
+    trusted if its digest still looks like the others — a separator in an
+    *earlier* column would otherwise smuggle a fragment of that column into
+    the hash field, and one bogus digest width is enough to make
+    ``check_algo`` declare the whole cache corrupt.
     """
 
-    def __init__(self, csv_path: Path | None, sep: str = DEFAULT_CSV_SEP, *,
-                 cache_root: Path | None = None, writable: bool = False) -> None:
-        self._path = csv_path
-        self._sep = sep
-        self._writable = writable
-        self.n_bad_rows = 0
+    def __init__(self, schema: CacheSchema) -> None:
+        self._schema = schema
 
-        # (key_path, size) → (quantised mtime, digest)
-        self._map: dict[tuple[str, int], tuple[int, str]] = {}
-        self._columns: list[str] = list(CACHE_COLUMNS)
-        self._col_path  = _find_column(self._columns, _PATH_ALIASES)  or CACHE_COLUMNS[0]
-        self._col_hash  = _find_column(self._columns, _HASH_ALIASES)  or CACHE_COLUMNS[1]
-        self._col_size  = _find_column(self._columns, _SIZE_ALIASES)
-        self._col_mtime = _find_column(self._columns, _MTIME_ALIASES)
-        self._algo_hint: str | None = None
-        self._paths_absolute = True
-        self._mtime_scale = 1_000_000_000       # cache column unit → ns
-        self._mtime_tolerance_ns = 0            # 0 = mtime not checked
-        self._mtime_dec = 1                     # decimals to write back
+    def repair(self, raw_lines: list[str], sep: str,
+              files: list, hashes: list, sizes: list, mtimes: list) -> tuple[int, int]:
+        n_cols = len(self._schema.columns)
+        path_idx = self._schema.path_index
+        if path_idx != n_cols - 1:
+            return 0, len(raw_lines)          # cannot repair safely; drop them all
 
-        self.hits = 0
-        self.misses = 0
-        self._stat_lock = threading.Lock()
+        want = self._modal_digest_width(hashes)
+        repaired = dropped = 0
+        for text in raw_lines:
+            row = self._parse_one(text, sep, n_cols, path_idx)
+            if row is None:
+                dropped += 1
+                continue
+            digest = _normalise_digest(row.get(self._schema.col_hash))
+            if digest is None or (want is not None and len(digest) != want):
+                dropped += 1                  # separator was not in the path — do not trust it
+                continue
+            files.append(row[self._schema.col_path])
+            hashes.append(digest)
+            sizes.append(row.get(self._schema.col_size))
+            mtimes.append(row.get(self._schema.col_mtime) if self._schema.col_mtime else None)
+            repaired += 1
+        return repaired, dropped
 
-        self._pending_rows: list[dict[str, str]] = []
-        self._pending_lock = threading.Lock()
+    def _parse_one(self, text: str, sep: str, n_cols: int, path_idx: int) -> dict | None:
+        try:
+            fields = next(csv.reader([text.rstrip('\r\n')], delimiter=sep))
+        except (csv.Error, StopIteration):
+            return None
+        merged = _merge_overflow(fields, n_cols, path_idx, sep)
+        return dict(zip(self._schema.columns, merged)) if merged is not None else None
 
-        self._original_size = 0
-        self._original_mtime_ns = 0
+    @staticmethod
+    def _modal_digest_width(hashes: list) -> int | None:
+        """Digest width from cleanly-parsed rows — what a repaired row must match."""
+        widths = Counter(len(d) for d in (_normalise_digest(h) for h in islice(hashes, 1000)) if d)
+        return widths.most_common(1)[0][0] if widths else None
 
-        self._set_root(cache_root)
-        if csv_path and csv_path.exists():
-            st = csv_path.stat()
-            self._original_size = st.st_size
-            self._original_mtime_ns = st.st_mtime_ns
-            self._load(csv_path, sep)
 
-    # ── loading ───────────────────────────────────────────────────────────
-    def _set_root(self, cache_root: Path | None) -> None:
-        """Precompute the string prefix used to relativise lookup paths."""
-        self._cache_root = cache_root.resolve() if cache_root else None
-        self._root_prefix = (str(self._cache_root).rstrip(os.sep) + os.sep
-                             if self._cache_root is not None else None)
+class CacheCsvReader:
+    """Parses a cache CSV into plain columns, tolerating a ragged tail.
+
+    Isolated from ``HashCache`` so the whole pipeline — header, schema,
+    pyarrow parse, ragged-row repair — can be exercised with a ``StringIO``
+    and no cache instance at all.
+    """
+    MAX_REPAIRABLE = 10_000
+
+    def read(self, path: Path, sep: str) -> tuple[CacheSchema, list, list, list, list, CacheLoadStats]:
+        columns = self._read_header(path, sep)
+        schema = CacheSchema.sniff(columns, path)
+        table, bad_rows = self._parse_table(path, sep, schema)
+
+        files  = table.column(schema.col_path).to_pylist()
+        hashes = table.column(schema.col_hash).to_pylist()
+        sizes  = table.column(schema.col_size).to_pylist()
+        mtimes = table.column(schema.col_mtime).to_pylist() if schema.col_mtime else [None] * len(files)
+        del table                      # peak ~2x file size while table and lists briefly coexist
+
+        stats = CacheLoadStats()
+        if bad_rows:
+            repairer = RaggedRowRepairer(schema)
+            stats.n_ragged_repaired, stats.n_ragged_dropped = \
+                repairer.repair(bad_rows, sep, files, hashes, sizes, mtimes)
+
+        return schema, files, hashes, sizes, mtimes, stats
 
     @staticmethod
     def _read_header(path: Path, sep: str) -> list[str]:
@@ -510,331 +665,174 @@ class HashCache:
 
         ``utf-8-sig`` swallows a leading BOM if present; dirrift never writes
         one, but a foreign export (Excel, some Windows tools) may.
+        The explicit ``lstrip`` is belt-and-braces in case the header is re-read
+        elsewhere without that codec.
         """
         with open(path, 'r', encoding='utf-8-sig', newline='') as fh:
             header_line = fh.readline()
-        columns = next(csv.reader([header_line], delimiter=sep), [])
+        columns = [c.lstrip('\ufeff') for c in next(csv.reader([header_line], delimiter=sep), [])]
         if not columns:
             raise CacheFormatError(f'{path}: empty file or missing header line')
         return columns
 
-    def _locate_columns(self, path: Path) -> None:
-        """Resolve column names to roles.  Raises if path/hash/size is missing."""
-        self._col_path = _find_column(self._columns, _PATH_ALIASES)
-        self._col_hash = _find_column(self._columns, _HASH_ALIASES)
-        self._col_size = _find_column(self._columns, _SIZE_ALIASES)
-        self._col_mtime = _find_column(self._columns, _MTIME_ALIASES)
-        if self._col_size is None:
-            raise CacheFormatError(f'{path}: cannot find a size column in {self._columns}')
-        if self._col_path is None or self._col_hash is None:
-            raise CacheFormatError(f'{path}: cannot find a path and a hash column in {self._columns}')
-        self._algo_hint = _algo_from_column_name(self._col_hash)
-        dbg(f'HashCache columns: path={self._col_path!r} hash={self._col_hash!r} '
-            f'size={self._col_size!r} mtime={self._col_mtime!r} hint={self._algo_hint}')
-
-    def _parse_table(self, path: Path, sep: str) -> tuple[pa.Table, list[str]]:
+    def _parse_table(self, path: Path, sep: str, schema: CacheSchema) -> tuple[pa.Table, list[str]]:
         """Parse the CSV with pyarrow.  Ragged rows are collected, never truncated."""
-        max_repairable = 10_000
         bad_rows: list[str] = []
         n_invalid = 0
 
         def _on_invalid_row(row) -> str:
-            nonlocal n_invalid  # `n_invalid += 1` REBINDS the name → needs nonlocal
+            nonlocal n_invalid
             n_invalid += 1
-            if row.text is not None and len(bad_rows) < max_repairable:
-                bad_rows.append(row.text)  # MUTATES the list → no nonlocal needed
+            if row.text is not None and len(bad_rows) < self.MAX_REPAIRABLE:
+                bad_rows.append(row.text)
             return 'skip'
 
         try:
-            column_types = {c: pa.string() for c in self._columns}
-            table = pacsv.read_csv( str(path), read_options=pacsv.ReadOptions(use_threads=True),
-                                    parse_options=pacsv.ParseOptions(delimiter=sep,
-                                                                     invalid_row_handler=_on_invalid_row),
-                                    convert_options=pacsv.ConvertOptions(column_types=column_types,
-                                                                         strings_can_be_null=False))
+            table = pacsv.read_csv(str(path), read_options=pacsv.ReadOptions(use_threads=True),
+                                   parse_options=pacsv.ParseOptions(delimiter=sep,
+                                                                    invalid_row_handler=_on_invalid_row),
+                                   convert_options=pacsv.ConvertOptions(column_types=schema.pyarrow_types(),
+                                                                        strings_can_be_null=False))
         except (pa.lib.ArrowInvalid, pa.lib.ArrowNotImplementedError, UnicodeDecodeError) as exc:
             raise CacheFormatError(f'{path}: malformed CSV ({exc})') from exc
 
-        if n_invalid > max_repairable:
+        if n_invalid > self.MAX_REPAIRABLE:
             raise CacheFormatError(
                 f'{path}: {n_invalid:,} malformed rows — wrong --cache-sep, '
-                f'or not a {len(self._columns)}-column CSV')
+                f'or not a {len(schema.columns)}-column CSV')
         return table, bad_rows
 
-    def _columns_from_table(self, table: pa.Table) -> tuple[list, list, list, list]:
-        files = table.column(self._col_path).to_pylist()
-        hashes = table.column(self._col_hash).to_pylist()
-        sizes = table.column(self._col_size).to_pylist()
-        mtimes = table.column(self._col_mtime).to_pylist() if self._col_mtime else [None] * len(files)
-        return files, hashes, sizes, mtimes
 
-    def _derive_mtime_unit(self, mtimes: list) -> None:
-        """Infer the source column's unit and precision, and the lookup tolerance."""
-        if not self._col_mtime:
-            self._mtime_tolerance_ns = 0
-            return
-        self._mtime_scale = _mtime_to_ns_scale(mtimes)
-        self._mtime_dec = _mtime_decimals(mtimes)
-        self._mtime_tolerance_ns = max(1, self._mtime_scale // (10 ** self._mtime_dec))
-
-    def _detect_path_style(self, files: list) -> None:
-        sample = list(islice((f for f in files if f), 64))
-        self._paths_absolute = sum(
-            1 for f in sample if f.startswith(('/', os.sep)) or (len(f) > 1 and f[1] == ':')
-        ) > len(sample) // 2
-
-    def _build_map(self, files, hashes, sizes, mtimes, stats: HashCacheInfo) -> dict:
-        out: dict[tuple[str, int], tuple[int, str]] = {}
-        for f, h, s, m in zip(files, hashes, sizes, mtimes):
-            if not f:
-                stats.n_no_path += 1
-                continue
-            digest = _normalise_digest(h)
-            if digest is None:
-                stats.n_bad_digest += 1
-                continue
-            try:
-                size = int(s)
-            except (TypeError, ValueError):
-                stats.n_bad_size += 1
-                continue
-            ns = _to_ns(m, self._mtime_scale) if self._mtime_tolerance_ns else 0
-            if ns is None:
-                stats.n_bad_mtime += 1
-                continue
-            out[(f, size)] = (ns, digest)
-        return out
-
-    def _log_load_summary(self, stats: HashCacheInfo) -> None:
-        if stats.n_ragged_repaired or stats.n_ragged_dropped:
-            dbg(f'HashCache: ragged rows — {stats.n_ragged_repaired} repaired '
-                f'(separator in path), {stats.n_ragged_dropped} dropped')
-        if stats.n_dropped:
-            dbg(f'HashCache: skipped {stats.n_dropped:,} row(s) — '
-                f'{stats.n_no_path} no path, {stats.n_bad_digest} bad digest, '
-                f'{stats.n_bad_size} bad size, {stats.n_bad_mtime} bad mtime')
-        if not self._map:
-            dbg('HashCache: 0 usable entries loaded')
-            return
-        (kp, sz), (mns, _) = next(iter(self._map.items()))
-        dbg(f'HashCache: {len(self._map):,} entries  sample key: ({kp!r}, {sz})  '
-            f'mtime_tolerance={self._mtime_tolerance_ns}ns  absolute={self._paths_absolute}')
-
-    def _load(self, path: Path, sep: str) -> None:
-        """Load the cache CSV.  Each phase below does exactly one thing."""
-        self._columns = self._read_header(path, sep)
-        self._locate_columns(path)
-
-        table, bad_rows = self._parse_table(path, sep)
-        files, hashes, sizes, mtimes = self._columns_from_table(table)
-        del table  # peak ~2x file size while table and lists briefly coexist
-
-        stats = HashCacheInfo()
-        if bad_rows:
-            stats.n_ragged_repaired, stats.n_ragged_dropped = \
-                self._repair_ragged(bad_rows, sep, files, hashes, sizes, mtimes)
-
-        self._derive_mtime_unit(mtimes)
-        self._detect_path_style(files)
-        self._map = self._build_map(files, hashes, sizes, mtimes, stats)
-
-        self.n_bad_rows = stats.n_dropped
-        self._log_load_summary(stats)
-
-    def _repair_ragged(self, raw: list[str], sep: str,
-                       files: list, hashes: list, sizes: list, mtimes: list) -> tuple[int, int]:
-        """Re-parse rows pyarrow rejected, merging overflow into the path column.
-
-        A row is only accepted if the resulting digest still looks like a digest:
-        a stray separator in an *earlier* column would otherwise shift a fragment
-        of that column into the hash field, and one bogus digest width is enough
-        to make ``check_algo`` declare the whole cache corrupt.
-        """
-        n_cols = len(self._columns)
-        path_idx = self._columns.index(self._col_path)
-        if path_idx != n_cols - 1:
-            return 0, len(raw)  # cannot repair safely; drop them all
-
-        # Modal digest width from rows that parsed cleanly.
-        widths = Counter(len(d) for d in (_normalise_digest(h) for h in islice(hashes, 1000)) if d)
-        want = widths.most_common(1)[0][0] if widths else None
-
-        repaired = dropped = 0
-        for text in raw:
-            try:
-                fields = next(csv.reader([text.rstrip('\r\n')], delimiter=sep))
-            except (csv.Error, StopIteration):
-                dropped += 1
-                continue
-            merged = _merge_overflow(fields, n_cols, path_idx, sep)
-            if merged is None:
-                dropped += 1
-                continue
-            row = dict(zip(self._columns, merged))
-            digest = _normalise_digest(row.get(self._col_hash))
-            if digest is None or (want is not None and len(digest) != want):
-                dropped += 1  # separator was not in the path — do not trust this row
-                continue
-            files.append(row[self._col_path])
-            hashes.append(digest)
-            sizes.append(row.get(self._col_size))
-            mtimes.append(row.get(self._col_mtime) if self._col_mtime else None)
-            repaired += 1
-        return repaired, dropped
-
-    # ── path mapping ──────────────────────────────────────────────────────
-    def _key_paths(self, path: Path) -> tuple[str, ...]:
-        """Candidate cache keys for a live absolute path.
-
-        ``--cache-root`` is applied at the lookup boundary, never by rewriting
-        the loaded rows — doing that once produced ``/mnt/nas/mnt/nas/photos``.
-        """
-        s = str(path)               # Path caches this after the first call
-        if self._root_prefix is not None and s.startswith(self._root_prefix):
-            rel = s[len(self._root_prefix):]
-            return (s, rel) if self._paths_absolute else (rel, s)
-        return (s,)
-
-    def _abs_path(self, key_path: str) -> Path:
-        """Cache key → absolute path (spot-checks only; not a hot path)."""
-        if self._root_prefix is None or key_path.startswith((os.sep, '/')):
-            return Path(key_path)
-        return Path(self._root_prefix + key_path)
-
-    def _fmt_mtime(self, mtime_ns: int) -> str:
-        """Render ns back into the source column's unit and precision."""
-        if self._mtime_scale == 1:
-            return str(mtime_ns)
-        return f'{mtime_ns / self._mtime_scale:.{self._mtime_dec}f}'
-
-    # ── lookup ────────────────────────────────────────────────────────────
-    def get(self, path: Path, size: int, mtime_ns: int) -> str | None:
-        """Return the cached digest, or None on miss."""
-        for key_path in self._key_paths(path):
-            rec = self._map.get((key_path, size))
-            if rec is None:
-                continue
-            cached_ns, digest = rec
-            if self._mtime_tolerance_ns == 0 or abs(mtime_ns - cached_ns) <= self._mtime_tolerance_ns:
-                with self._stat_lock:
-                    self.hits += 1
-                return digest
-        with self._stat_lock:
-            self.misses += 1
-        return None
-
-    def record(self, path: Path, digest: str, size: int, mtime_ns: int) -> None:
-        """Store a freshly computed hash for later ``save_updates()``."""
-        if not self._writable:
-            return
-        key_path = self._key_paths(path)[0]
-        row = {c: '' for c in self._columns}
-        row[self._col_path] = key_path
-        row[self._col_hash] = digest
-        row[self._col_size] = str(size)
-        if self._col_mtime:
-            row[self._col_mtime] = self._fmt_mtime(mtime_ns)
-        with self._pending_lock:
-            self._map[(key_path, size)] = (mtime_ns, digest)     # raw ns now, not a bucket
-            self._pending_rows.append(row)
-
-    # ── write-back ────────────────────────────────────────────────────────
-    def verify_integrity(self) -> str | None:
-        """Check if cache file was modified externally since we loaded it.
-
-        Returns error message string, or None if OK.
-        """
-        if not self._path or not self._path.exists():
-            return None
+def _build_digest_map(files: list, hashes: list, sizes: list, mtimes: list,
+                      mtimes_codec: MtimeCodec,
+                      stats: CacheLoadStats) -> dict[tuple[str, int], tuple[int, str]]:
+    """(path, size) → (mtime_ns, digest), skipping and counting anything unusable."""
+    out: dict[tuple[str, int], tuple[int, str]] = {}
+    for f, h, s, m in zip(files, hashes, sizes, mtimes):
+        if not f:
+            stats.n_no_path += 1
+            continue
+        digest = _normalise_digest(h)
+        if digest is None:
+            stats.n_bad_digest += 1
+            continue
         try:
-            st = self._path.stat()
-            if st.st_size != self._original_size:
-                return f'size changed: {self._original_size} → {st.st_size}'
-            if st.st_mtime_ns != self._original_mtime_ns:
-                return 'mtime changed'
-        except OSError as exc:
-            return f'stat failed: {exc}'
-        return None
+            size = int(s)
+        except (TypeError, ValueError):
+            stats.n_bad_size += 1
+            continue
+        ns = mtimes_codec.to_ns(m) if mtimes_codec.tolerance_ns else 0
+        if ns is None:
+            stats.n_bad_mtime += 1
+            continue
+        out[(f, size)] = (ns, digest)
+    return out
 
-    def _consume_pending_rows(self) -> list[dict[str, str]]:
-        """Take the queued rows and clear the queue.
 
-        Callers must have joined the hashing pool first: anything recorded after
+class PendingRows:
+    """Thread-safe queue of freshly computed rows awaiting a write-back."""
+
+    def __init__(self) -> None:
+        self._rows: list[dict[str, str]] = []
+        self._lock = threading.Lock()
+
+    def add(self, row: dict[str, str]) -> None:
+        with self._lock:
+            self._rows.append(row)
+
+    def consume(self) -> list[dict[str, str]]:
+        """Take everything queued and clear the queue.
+
+        Callers must have joined the hashing pool first: anything added after
         this returns is dropped, not written by a later call.
         """
-        with self._pending_lock:
-            pending = list(self._pending_rows)
-            self._pending_rows.clear()
-        return pending
-
-    def save_updates(self, csv_path: Path, sep: str | None = None) -> int:
-        """Append newly computed digests to *csv_path*.  Returns rows written."""
-        sep = sep or self._sep
-        pending = self._consume_pending_rows()
-        if not pending:
-            return 0
-        rows_gen = ([row.get(c, '') for c in self._columns] for row in pending)
-        n = append_cache_csv(csv_path, self._columns, rows_gen, sep)
-        self._remember_file_state(csv_path)
-        return n
+        with self._lock:
+            rows, self._rows = self._rows, []
+        return rows
 
 
-    def _remember_file_state(self, csv_path: Path) -> None:
-        try:
-            st = csv_path.stat()
-        except OSError:
-            return
-        self._original_size = st.st_size
-        self._original_mtime_ns = st.st_mtime_ns
+# ═══════════════════════════════════════════════════════════════════════════
+#  Algorithm forensics
+# ═══════════════════════════════════════════════════════════════════════════
 
-    def write_all(self, csv_path: Path, algo: str, sep: str | None = None) -> int:
-        """Write every known digest to *csv_path*, atomically.  Returns rows written.
+class CacheAlgoProber:
+    """Determines which hash algorithm produced a cache's digests.
 
-        The hash column is named after *algo* so the result is self-describing.
-        Only dirrift's four columns are emitted: extra columns of a foreign cache
-        (owner, atime …) are not carried over, as are rows this loader could not parse.
-        """
-        self._consume_pending_rows()                 # record() already merged them into _map
-        rows = ((path, digest, size, mtime_ns)
-                for (path, size), (mtime_ns, digest) in self._map.items())
-        n = write_cache_csv(csv_path, cache_columns(algo), rows, sep or self._sep)
-        self._remember_file_state(csv_path)
-        return n
+    Three tiers of evidence, weakest to strongest: digest width, the hash
+    column's own name, and — if the cached files are still reachable —
+    reproducing a handful of digests from disk.  Built on demand by
+    ``HashCache.check_algo``; holds no state of its own beyond one call.
+    """
 
-    # ── algorithm verification ────────────────────────────────────────────
+    def __init__(self, entries: dict[tuple[str, int], tuple[int, str]],
+                algo_hint: str | None, keyer: PathKeyer, mtimes: MtimeCodec) -> None:
+        self._entries = entries
+        self._algo_hint = algo_hint
+        self._keyer = keyer
+        self._mtimes = mtimes
 
-    def check_algo(self, algo: str, *, samples: int = 5,
-                   max_bytes: int = 4 * MIB, scan_limit: int = 5000) -> AlgoCheck:
-        """Validate that this cache's digests were produced by *algo*."""
-        if not self._map:
+    def check(self, algo: str, *, samples: int, max_bytes: int, scan_limit: int) -> AlgoCheck:
+        if not self._entries:
             return AlgoCheck('unverifiable', None, 'cache is empty')
 
-        # ── stage 1: digest width ────────────────────────────────────────
-        sample = [rec[1] for rec in islice(self._map.values(), 1000)]
-        lens = {len(d) for d in sample}
-        if len(lens) > 1:
-            return AlgoCheck('corrupt', None, f'mixed digest widths {sorted(lens)}')
+        width_result = self._check_width()
+        if isinstance(width_result, AlgoCheck):
+            return width_result
+        candidates = width_result
+
+        tried, votes = self._reproduce(candidates, samples, max_bytes, scan_limit)
+        return self._verdict(algo, candidates, tried, votes)
+
+    def _check_width(self) -> AlgoCheck | tuple[str, ...]:
+        """Digest width → candidate algorithms, or a terminal verdict."""
+        sample = [digest for _, digest in islice(self._entries.values(), 1000)]
+        n = len(sample[0])
+        if any(len(d) != n for d in sample):
+            return AlgoCheck('corrupt', None,
+                             f'mixed digest widths {sorted({len(d) for d in sample})}')
         candidates = algos_by_digest_len(sample[0])
         if not candidates:
-            return AlgoCheck('corrupt', None, f'{lens.pop()}-char digests match no supported algorithm')
-        # a column literally named 'md5' is strong evidence, now stage 2
-        # checks if tables says the truth
+            return AlgoCheck('corrupt', None, f'{n}-char digests match no supported algorithm')
+        # A column literally named 'md5' is strong evidence — narrow to it,
+        # then stage 2 checks whether the column told the truth.
         if self._algo_hint in candidates:
             candidates = (self._algo_hint,)
         usable = _available_algo(candidates)
         if not usable:
             return AlgoCheck('unverifiable', candidates[0] if len(candidates) == 1 else None,
-                             f'{lens.pop()}-char digests imply {list(candidates)}, '
-                             f'none of which is installed here')
-        candidates = usable
+                             f'{n}-char digests imply {list(candidates)}, none installed here')
+        return usable
 
-        # ── stage 2: reproduce a few digests ─────────────────────────────
-        tried, votes = self._reproduce_cache_algo_check(candidates, samples, max_bytes, scan_limit)
+    def _reproduce(self, candidates: tuple[str, ...], samples: int,
+                   max_bytes: int, scan_limit: int) -> tuple[int, Counter]:
+        """Hash up to *samples* still-unchanged cached files; vote on the algorithm."""
+        tried, votes = 0, Counter()
+        for (key_path, size), (cached_ns, digest) in islice(self._entries.items(), scan_limit):
+            if tried >= samples:
+                break
+            if not (0 < size <= max_bytes):        # skip empty and huge
+                continue
+            p = self._keyer.abs_path(key_path)
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if st.st_size != size or not self._mtimes.matches(st.st_mtime_ns, cached_ns):
+                continue                            # changed since cached — no evidence
+            tried += 1
+            for cand in candidates:
+                if hash_file(p, cand) == digest:
+                    votes[cand] += 1
+                    break
+        return tried, votes
+
+    def _verdict(self, algo: str, candidates: tuple[str, ...],
+                tried: int, votes: Counter) -> AlgoCheck:
         if tried == 0:
             hint = 'no cached file could be located on disk'
-            if self._root_prefix is None and not self._paths_absolute:
+            if not self._keyer.has_root and not self._keyer.paths_absolute:
                 hint += ' — cache paths are relative; pass --cache-root'
-            elif self._root_prefix is not None:
+            elif self._keyer.has_root:
                 hint += ' — check --cache-root'
             if len(candidates) == 1:
                 verdict = 'confirmed' if candidates[0] == algo else 'mismatch'
@@ -848,34 +846,177 @@ class HashCache:
                              f'none of {list(candidates)} reproduced {tried} sampled digest(s) '
                              f'— cache may be stale or built from different files')
         if winner != algo:
-            return AlgoCheck('mismatch', winner, f'{n_hits}/{tried} sampled digests reproduce under {winner}')
+            return AlgoCheck('mismatch', winner,
+                             f'{n_hits}/{tried} sampled digests reproduce under {winner}')
         return AlgoCheck('confirmed', algo, f'{n_hits}/{tried} sampled digests verified')
 
-    # FIXME: explicit var names
-    def _reproduce_cache_algo_check(self, candidates: tuple[str, ...], samples: int,
-                   max_bytes: int, scan_limit: int) -> tuple[int, Counter]:
-        """Hash up to *samples* still-unchanged cached files; vote on the algorithm."""
-        tried, votes = 0, Counter()
-        for (key_path, size), (cached_ns, digest) in islice(self._map.items(), scan_limit):
-            if tried >= samples:
-                break
-            if not (0 < size <= max_bytes):        # skip empty and huge
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  HashCache — composes the above; owns the digest map
+# ═══════════════════════════════════════════════════════════════════════════
+
+class HashCache:
+    """Cache of file hashes loaded from CSV.
+
+    A cached digest is returned only when path and size match exactly and
+    mtime matches within one tolerance quantum (see ``MtimeCodec``).  Set
+    ``writable=True`` to record newly computed digests for later flush via
+    ``save_updates()``/``write_all()``.  ``verify_integrity()`` detects
+    external modification of the source file.
+
+    This class is deliberately thin: schema resolution, CSV parsing, mtime
+    unit conversion, path-key mapping and algorithm forensics each live in
+    their own class (see the module docstring).  ``HashCache`` composes them
+    and owns exactly one thing they don't: the ``(path, size) → (mtime_ns,
+    digest)`` map itself.
+    """
+
+    def __init__(self, csv_path: Path | None, sep: str = DEFAULT_CSV_SEP, *,
+                 cache_root: Path | None = None, writable: bool = False) -> None:
+        self._path = csv_path
+        self._sep = sep
+        self._writable = writable
+        self.n_bad_rows = 0
+
+        self.hits = 0
+        self.misses = 0
+        self._stat_lock = threading.Lock()
+        self._pending = PendingRows()
+
+        self._schema = CacheSchema.empty()
+        self._mtimes = MtimeCodec.unchecked()
+        self._keys = PathKeyer(cache_root)
+        self._map: dict[tuple[str, int], tuple[int, str]] = {}
+
+        self._original_size = 0
+        self._original_mtime_ns = 0
+
+        if csv_path and csv_path.exists():
+            st = csv_path.stat()
+            self._original_size = st.st_size
+            self._original_mtime_ns = st.st_mtime_ns
+            self._load(csv_path, sep)
+
+    # ── loading ───────────────────────────────────────────────────────────
+    def _load(self, path: Path, sep: str) -> None:
+        schema, files, hashes, sizes, mtimes, stats = CacheCsvReader().read(path, sep)
+        self._schema = schema
+        self._mtimes = MtimeCodec.from_samples(mtimes) if schema.col_mtime else MtimeCodec.unchecked()
+        self._keys.detect_style(files)
+        self._map = _build_digest_map(files, hashes, sizes, mtimes, self._mtimes, stats)
+        self.n_bad_rows = stats.n_dropped
+        self._log_load_summary(stats)
+
+    def _log_load_summary(self, stats: CacheLoadStats) -> None:
+        if stats.n_ragged_repaired or stats.n_ragged_dropped:
+            dbg(f'HashCache: ragged rows — {stats.n_ragged_repaired} repaired '
+                f'(separator in path), {stats.n_ragged_dropped} dropped')
+        if stats.n_dropped:
+            dbg(f'HashCache: skipped {stats.n_dropped:,} row(s) — '
+                f'{stats.n_no_path} no path, {stats.n_bad_digest} bad digest, '
+                f'{stats.n_bad_size} bad size, {stats.n_bad_mtime} bad mtime')
+        if not self._map:
+            dbg('HashCache: 0 usable entries loaded')
+            return
+        (kp, sz), (mns, _) = next(iter(self._map.items()))
+        dbg(f'HashCache: {len(self._map):,} entries  sample key: ({kp!r}, {sz})  '
+            f'mtime_tolerance={self._mtimes.tolerance_ns}ns  absolute={self._keys.paths_absolute}')
+
+    # ── lookup ────────────────────────────────────────────────────────────
+    def get(self, path: Path, size: int, mtime_ns: int) -> str | None:
+        """Return the cached digest, or None on miss."""
+        for key_path in self._keys.key_paths(path):
+            rec = self._map.get((key_path, size))
+            if rec is None:
                 continue
-            p = self._abs_path(key_path)
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            if st.st_size != size:
-                continue
-            if self._mtime_tolerance_ns and abs(st.st_mtime_ns - cached_ns) > self._mtime_tolerance_ns:
-                continue                            # changed since cached — no evidence
-            tried += 1
-            for cand in candidates:
-                if hash_file(p, cand) == digest:
-                    votes[cand] += 1
-                    break
-        return tried, votes
+            cached_ns, digest = rec
+            if self._mtimes.matches(mtime_ns, cached_ns):
+                with self._stat_lock:
+                    self.hits += 1
+                return digest
+        with self._stat_lock:
+            self.misses += 1
+        return None
+
+    def record(self, path: Path, digest: str, size: int, mtime_ns: int) -> None:
+        """Store a freshly computed hash for later ``save_updates()``.
+
+        The map entry is written directly (a single dict assignment is atomic
+        under the GIL) so a lookup made moments later by another worker sees
+        it immediately; only the write-back queue needs its own lock.
+        """
+        if not self._writable:
+            return
+        key_path = self._keys.key_paths(path)[0]
+        row = {c: '' for c in self._schema.columns}
+        row[self._schema.col_path] = key_path
+        row[self._schema.col_hash] = digest
+        row[self._schema.col_size] = str(size)
+        if self._schema.col_mtime:
+            row[self._schema.col_mtime] = self._mtimes.format(mtime_ns)
+        self._map[(key_path, size)] = (mtime_ns, digest)
+        self._pending.add(row)
+
+    # ── write-back ────────────────────────────────────────────────────────
+    def verify_integrity(self) -> str | None:
+        """
+        Detect external modification to file cache since load.
+
+        Returns
+        ------
+            error string, or None.
+        """
+        if not self._path or not self._path.exists():
+            return None
+        try:
+            st = self._path.stat()
+            if st.st_size != self._original_size:
+                return f'size changed: {self._original_size} → {st.st_size}'
+            if st.st_mtime_ns != self._original_mtime_ns:
+                return 'mtime changed'
+        except OSError as exc:
+            return f'stat failed: {exc}'
+        return None
+
+    def save_updates(self, csv_path: Path, sep: str | None = None) -> int:
+        """Append newly computed digests to *csv_path*.  Returns rows written."""
+        pending = self._pending.consume()
+        if not pending:
+            return 0
+        rows = ([row.get(c, '') for c in self._schema.columns] for row in pending)
+        n = append_cache_csv(csv_path, self._schema.columns, rows, sep or self._sep)
+        self._remember_file_state(csv_path)
+        return n
+
+    def write_all(self, csv_path: Path, algo: str, sep: str | None = None) -> int:
+        """Write every known digest to *csv_path*, atomically.  Returns rows written.
+
+        The hash column is named after *algo* so the result is self-describing.
+        Only dirrift's four columns are emitted: extra columns of a foreign cache
+        (owner, atime …) are not carried over, as are rows this loader could not parse.
+        """
+        self._pending.consume()          # record() already merged them into _map
+        rows = ((path, digest, size, mtime_ns)
+                for (path, size), (mtime_ns, digest) in self._map.items())
+        n = write_cache_csv(csv_path, cache_columns(algo), rows, sep or self._sep)
+        self._remember_file_state(csv_path)
+        return n
+
+    def _remember_file_state(self, csv_path: Path) -> None:
+        try:
+            st = csv_path.stat()
+        except OSError:
+            return
+        self._original_size = st.st_size
+        self._original_mtime_ns = st.st_mtime_ns
+
+    # ── algorithm verification ────────────────────────────────────────────
+
+    def check_algo(self, algo: str, *, samples: int = 5,
+                   max_bytes: int = 4 * MIB, scan_limit: int = 5000) -> AlgoCheck:
+        """Validate that this cache's digests were produced by *algo*."""
+        prober = CacheAlgoProber(self._map, self._schema.algo_hint, self._keys, self._mtimes)
+        return prober.check(algo, samples=samples, max_bytes=max_bytes, scan_limit=scan_limit)
 
     def __len__(self) -> int:
         return len(self._map)

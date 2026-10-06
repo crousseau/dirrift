@@ -14,7 +14,7 @@ from dirrift.hashing import (make_hasher, AlgoCheck, CANCELLED, CacheAlgoError, 
                              HashCache, _algo_from_column_name, _digest_problem, _find_column, _hash_and_update,
                              _merge_overflow, _mtime_decimals, _mtime_to_ns_scale, _normalise_digest, _to_ns,
                              algos_by_digest_len, append_cache_csv, hash_file, load_cache, resolve_cache_algo,
-                             write_cache_csv)
+                             write_cache_csv, CacheSchema, MtimeCodec, RaggedRowRepairer)
 from dirrift.model import DEFAULT_CSV_SEP, FileEntry, FileStatus, ScannedFile, Side, cache_columns
 from dirrift.exceptions import DirriftError
 
@@ -967,3 +967,81 @@ class TestLoadCacheHelper:
         cache = load_cache(p, ';', writable=True)
         cache.record(Path('/a'), 'abcdef01', 1, 1_700_000_000_000_000_000)
         assert cache.save_updates(p) == 1
+
+
+def test_schema_detects_split_share_path_columns():
+    schema = CacheSchema.sniff(['FS_name', 'hash', 'size_bytes', 'file'], source=Path('x'))
+    assert schema.col_path == 'file'          # no HashCache, no CSV, no disk
+
+
+@pytest.mark.parametrize(
+    ('offset_ns', 'expected'),
+    [
+        (50_000_000, True),    # +50 ms
+        (-50_000_000, True),   # -50 ms
+        (101_000_000, False),  # +101 ms
+        (-101_000_000, False), # -101 ms
+    ],
+)
+def test_mtime_codec_two_sided_tolerance(offset_ns, expected):
+    codec = MtimeCodec.from_samples(['1700000000.0', '1700000001.0'])
+    cached_ns = 1_700_000_000_000_000_000
+
+    assert codec.matches(cached_ns + offset_ns, cached_ns) is expected
+
+
+@pytest.mark.parametrize(
+    ('columns', 'raw_row'),
+    [
+        pytest.param(
+            ('path', 'hash', 'size', 'owner'),
+            'p;deadbeef;1;alice;extra',
+            id='path-is-first',
+        ),
+        pytest.param(
+            ('hash', 'path', 'size', 'owner'),
+            'deadbeef;p;1;alice;extra',
+            id='path-is-middle',
+        ),
+        pytest.param(
+            ('hash', 'size', 'path', 'owner'),
+            'deadbeef;1;p;alice;extra',
+            id='path-is-penultimate',
+        ),
+    ],
+)
+def test_ragged_repairer_rejects_wrong_column_split(columns, raw_row):
+    schema = CacheSchema(columns, 'path', 'hash', 'size', None, None)
+
+    files: list[str] = []
+    hashes: list[str] = []
+    sizes: list[str] = []
+    mtimes: list[str] = []
+
+    n_ok, n_dropped = RaggedRowRepairer(schema).repair([raw_row], ';', files, hashes, sizes, mtimes)
+
+    assert n_ok == 0
+    assert n_dropped == 1
+    assert files == []
+    assert hashes == []
+    assert sizes == []
+    assert mtimes == []
+
+
+def test_ragged_repairer_merges_overflow_into_final_path_column():
+    schema = CacheSchema(('hash', 'size', 'path'), 'path', 'hash', 'size', None, None)
+
+    files: list[str] = []
+    hashes: list[str] = []
+    sizes: list[str] = []
+    mtimes: list[str] = []
+
+    n_ok, n_dropped = RaggedRowRepairer(schema).repair(['deadbeef;1;directory;name.txt'], ';',
+                                                       files, hashes, sizes, mtimes)
+
+    assert n_ok == 1
+    assert n_dropped == 0
+    assert files == ['directory;name.txt']
+    assert hashes == ['deadbeef']
+    assert sizes == ['1']
+    assert mtimes == [None]

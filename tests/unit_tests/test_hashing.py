@@ -485,15 +485,17 @@ class TestCacheLoadingErrors:
         p.write_bytes('\ufefffile;hash;size_bytes;mtime\n/a;abcd;1;1700000000.0\n'.encode('utf-8'))
         assert len(HashCache(p)) == 1
 
-    def test_mtime_column_is_optional(self, tmp_path):
+    def test_mtime_column_is_required(self, tmp_path):
+        """Path + size alone would reuse a stale digest for a file edited in place."""
         p = write_csv(tmp_path / 'c.csv', ('file', 'hash', 'size_bytes'), [('/a', 'abcd', '1')])
-        assert len(HashCache(p)) == 1
+        with pytest.raises(CacheFormatError, match='modification-time'):
+            HashCache(p)
 
-    def test_without_mtime_only_size_is_checked(self, tmp_path):
-        p = write_csv(tmp_path / 'c.csv', ('file', 'hash', 'size_bytes'), [('/a', 'abcd', '10')])
-        cache = HashCache(p)
-        assert cache.get(Path('/a'), 10, 999) == 'abcd'      # any mtime accepted
-        assert cache.get(Path('/a'), 11, 999) is None        # size still binding
+    def test_missing_mtime_is_refused_before_any_row_is_read(self, tmp_path):
+        """The refusal comes from the header — a huge cache is not parsed first."""
+        p = write_raw(tmp_path / 'c.csv', 'file;hash;size_bytes\n' + 'garbage\n' * 5)
+        with pytest.raises(CacheFormatError, match='modification-time'):
+            HashCache(p)
 
 
 class TestCacheRowFiltering:

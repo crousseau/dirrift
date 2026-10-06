@@ -643,6 +643,11 @@ class CacheCsvReader:
     def read(self, path: Path, sep: str) -> tuple[CacheSchema, list, list, list, list, CacheLoadStats]:
         columns = self._read_header(path, sep)
         schema = CacheSchema.sniff(columns, path)
+        if schema.col_mtime is None:
+            raise CacheFormatError(f'{path}: no modification-time column in {columns}.\n'
+                                   f'       Without one, a file edited in place at the same size keeps its old digest\n'
+                                   f'       and can be reported identical to a copy it no longer matches.\n'
+                                   f'       Rebuild the cache with --make-cache.')
         table, bad_rows = self._parse_table(path, sep, schema)
 
         files  = table.column(schema.col_path).to_pylist()

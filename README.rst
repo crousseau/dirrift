@@ -46,7 +46,7 @@ of ``dirrift``.
 Install
 =======
 
-**Requirements**: Python 3.10+, ``textual``, ``rich``, ``polars``
+**Requirements**: Python 3.10+, ``textual``, ``rich``, ``pyarrow``
 
 ::
 
@@ -160,6 +160,10 @@ For very large trees (100k+ files), pre-compute hashes once and reuse them::
     dirrift --cache nas.csv --cache-root /media/backup /media/backup ~/local
 
 The cache is a semicolon-separated CSV.  ``--cache-sep`` changes the separator.
+It needs a path, a hash, a size **and a modification-time** column; a cache
+without mtimes is refused, because path and size alone would let a file edited
+in place keep its old digest and be reported identical to a copy it no longer
+matches.  Rebuild such a cache with ``--make-cache``.
 
 .. NOTE::
     dirrift checks that the cache's digests match the algorithm it is about to
@@ -204,7 +208,7 @@ Options
      - Hash read chunk in bytes (default: 1 MiB)
    * - ``--cache PATH``
      - CSV with pre-computed hashes
-  * - ``--cache-out-path CSV``
+   * - ``--cache-out-path CSV``
      - Where to write updated hashes (default: the ``--cache`` file itself).
        Writing back to the same file **appends**; writing to a different file
        produces a complete cache in dirrift's own format, dropping any extra
@@ -424,6 +428,36 @@ If one directory is inside the other (e.g. comparing ``/data`` with
 ``/data/backup``), dirrift automatically excludes the nested directory
 from the parent's scan to avoid comparing a tree against itself.
 
+If both arguments are the *same* directory — the same path twice, a symlink,
+a bind mount, or the same network share mounted at two places — dirrift
+refuses to start: every file would look identical, and deleting "the
+duplicate" would delete the only copy.
+
+
+Before a delete
+---------------
+
+Deleting one side of an ``≡ SAME`` pair is only safe if the other copy is
+really there.  Immediately before each delete dirrift therefore re-checks
+the copy that stays — a ``stat``, not a re-hash, so it costs nothing on
+large trees:
+
+- it must still have the size and mtime recorded at scan time;
+- it must not be the very same file reached through a second path
+  (hard links in different directories are fine — removing one link loses
+  nothing);
+- after the delete it must still exist.  If it does not, the two trees
+  share storage: the batch stops at once and nothing else is attempted.
+
+The confirmation dialog says what the batch really contains — how many files
+have an identical copy, how many exist **only** on the side being deleted,
+how many could not be verified, and how many are not currently on screen
+(hidden ``≡`` rows, filtered or collapsed) but included anyway.
+
+Copies and overwrites write to a temporary file, verify its hash, flush it to
+disk (``fsync``) and only then rename it into place, so a crash or power cut
+leaves either the old version or the new one, never an empty file.
+
 
 Subset detection
 ----------------
@@ -435,7 +469,10 @@ After scanning, the summary bar reports set relationships:
 - **R ⊆ L** — right is a perfect subset of left (left has extra files)
 
 This only triggers when there are zero ``DIFFERENT`` files — any content
-mismatch breaks the subset relation.
+mismatch breaks the subset relation.  It is also withheld while any entry is
+in error (unreadable, not traversed, failed to hash): an entry that was never
+compared cannot be part of an identity claim.  Errors are counted in the summary
+bar (``✗``) and drawn as a red segment of the similarity bar.
 
 
 Diff tool integration
@@ -522,6 +559,7 @@ Architecture
     ├── file_ops.py      @_mutates-decorated disk mutations (delete/copy/keep_both)
     ├── file_diffs.py    diff-tool discovery/classification, is_text_file(), builtin_diff()
     ├── model.py         FileEntry, DirNode, ScannedFile, Side, FileStatus, BatchTask
+    ├── summary.py       similarity bar, subset claim, delete breakdown
     ├── styling.py       Sty enum, styled()/sty(), dark/light themes
     └── utils.py         fmt_size(), fmt_mtime(), resolve_workers(), dbg()
 
@@ -533,6 +571,15 @@ Batch operations (delete, copy, resolve, keep-both) are parallelised via
 ``_run_batch()`` using ``ThreadPoolExecutor``.  I/O runs in worker threads;
 state mutations (``on_success`` callbacks) execute on the main thread after
 all I/O completes.
+
+
+Development
+===========
+
+Parts of this codebase were written with AI assistance (Anthropic's Claude),
+which was also used for code review and bug hunting.  Every change is
+reviewed and tested by the author before it is merged, and the author
+maintains the code.
 
 
 Acknowledgements

@@ -74,7 +74,7 @@ from dirrift.model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, FileEntry,
 from dirrift.patterns import PathRules, DEFAULT_EXCLUDES, load_exclude_file
 from dirrift.scanner import generate_cache
 from dirrift.session import ComparisonSession, Config
-from dirrift.utils import resolve_workers, sanitise_tag, MIB
+from dirrift.utils import resolve_workers, sanitise_tag, MIB, init_debug_log, dbg
 
 _FIELDS = ('status','path','left_size','right_size','left_mtime','right_mtime','note')
 
@@ -202,9 +202,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     g.add_argument('--report-fmt', choices=('tsv', 'csv', 'json'),
                    default='tsv', help='output format (default: tsv)')
 
+    g = p.add_argument_group('logging')
+    g.add_argument('--log-level', choices=('debug', 'info', 'warning', 'error'), default='info',
+                     help='log level (default: info)')
+    g.add_argument('--log-file', type=Path, default=None, metavar='FILE',
+                   help='Write diagnostic log; Do not provide a public log file path, '
+                        'it may contain sensitive information (e.g. file paths).')
+
     p.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
 
     opts = p.parse_args(argv)
+
+    # logging
+    if opts.log_file is not None:
+        log_path = init_debug_log(opts.log_file)  # FIXME: use log_level to set logging level
+        if log_path is not None:
+            dbg(f'debug log: {log_path}')
 
     # Defaults and derived values
     opts.hash_explicit = opts.hash is not None

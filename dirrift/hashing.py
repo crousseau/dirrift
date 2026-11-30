@@ -812,32 +812,42 @@ class CacheAlgoProber:
         width_result = self._check_width()
         if isinstance(width_result, AlgoCheck):
             return width_result
-        candidates = width_result
+        possible_algos, installed_algos = width_result
 
-        tried, votes = self._reproduce(candidates, samples, max_bytes, scan_limit)
-        return self._verdict(algo, candidates, tried, votes)
+        tried, votes = self._reproduce(installed_algos, samples, max_bytes, scan_limit)
+        return self._verdict(algo, possible_algos, installed_algos, tried, votes)
 
-    def _check_width(self) -> AlgoCheck | tuple[str, ...]:
-        """Digest width → candidate algorithms, or a terminal verdict."""
+    def _check_width(self) -> AlgoCheck | tuple[tuple[str, ...], tuple[str, ...]]:
+        """Digest width (and column name) → ``(possible_algos, installed_algos)``, or a terminal verdict.
+
+        *possible_algos* are the algorithms the digests could have been made with.
+        *installed_algos* are those of them that are installed here, so can be tried
+        on real files.  Both are returned: only the possible set says whether the
+        width alone is conclusive.  32 hex digits are md5 or xxh128 whether or not
+        xxhash is installed; filtering first made md5 look certain without it.
+
+        Returns an ``AlgoCheck`` instead when the digests are corrupt, or when none
+        of the possible algorithms is installed.
+        """
         sample = [digest for _, digest in islice(self._entries.values(), 1000)]
         n = len(sample[0])
         if any(len(d) != n for d in sample):
             return AlgoCheck('corrupt', None,
                              f'mixed digest widths {sorted({len(d) for d in sample})}')
-        candidates = algos_by_digest_len(sample[0])
-        if not candidates:
+        possible_algos = algos_by_digest_len(sample[0])
+        if not possible_algos:
             return AlgoCheck('corrupt', None, f'{n}-char digests match no supported algorithm')
         # A column literally named 'md5' is strong evidence — narrow to it,
         # then stage 2 checks whether the column told the truth.
-        if self._algo_hint in candidates:
-            candidates = (self._algo_hint,)
-        usable = _available_algo(candidates)
-        if not usable:
-            return AlgoCheck('unverifiable', candidates[0] if len(candidates) == 1 else None,
-                             f'{n}-char digests imply {list(candidates)}, none installed here')
-        return usable
+        if self._algo_hint in possible_algos:
+            possible_algos = (self._algo_hint,)
+        installed_algos = _available_algo(possible_algos)
+        if not installed_algos:
+            return AlgoCheck('unverifiable', possible_algos[0] if len(possible_algos) == 1 else None,
+                             f'{n}-char digests imply {list(possible_algos)}, none installed here')
+        return possible_algos, installed_algos
 
-    def _reproduce(self, candidates: tuple[str, ...], samples: int,
+    def _reproduce(self, installed_algos: tuple[str, ...], samples: int,
                    max_bytes: int, scan_limit: int) -> tuple[int, Counter]:
         """Hash up to *samples* still-unchanged cached files; vote on the algorithm."""
         tried, votes = 0, Counter()
@@ -854,13 +864,13 @@ class CacheAlgoProber:
             if st.st_size != size or not self._mtimes.matches(st.st_mtime_ns, cached_ns):
                 continue                            # changed since cached — no evidence
             tried += 1
-            for cand in candidates:
+            for cand in installed_algos:
                 if hash_file(p, cand) == digest:
                     votes[cand] += 1
                     break
         return tried, votes
 
-    def _verdict(self, algo: str, candidates: tuple[str, ...],
+    def _verdict(self, algo: str, possible_algos: tuple[str, ...], installed_algos: tuple[str, ...],
                 tried: int, votes: Counter) -> AlgoCheck:
         if tried == 0:
             hint = 'no cached file could be located on disk'
@@ -868,16 +878,16 @@ class CacheAlgoProber:
                 hint += ' — cache paths are relative; pass --cache-root'
             elif self._keyer.has_root:
                 hint += ' — check --cache-root'
-            if len(candidates) == 1:
-                verdict = 'confirmed' if candidates[0] == algo else 'mismatch'
+            if len(possible_algos) == 1:
+                verdict = 'confirmed' if possible_algos[0] == algo else 'mismatch'
                 source = 'column name' if self._algo_hint else 'digest width'
-                return AlgoCheck(verdict, candidates[0], f'{source} only: {hint}')
-            return AlgoCheck('unverifiable', None, hint)
+                return AlgoCheck(verdict, possible_algos[0], f'{source} only: {hint}')
+            return AlgoCheck('unverifiable', None, f'{hint}; the digest width allows {list(possible_algos)}')
 
         winner, n_hits = votes.most_common(1)[0] if votes else (None, 0)
         if winner is None:
             return AlgoCheck('mismatch', None,
-                             f'none of {list(candidates)} reproduced {tried} sampled digest(s) '
+                             f'none of {list(installed_algos)} reproduced {tried} sampled digest(s) '
                              f'— cache may be stale or built from different files')
         if winner != algo:
             return AlgoCheck('mismatch', winner,

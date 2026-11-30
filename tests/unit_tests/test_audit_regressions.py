@@ -301,7 +301,6 @@ def test_append_to_cache_ending_in_multibyte_char_without_newline(tmp_path):
         f'{MD5_OF_HELLO};5;1;/x/café', f'{MD5_OF_HELLO};5;2;/x/b']
 
 
-@_bug('32-char digests are md5 *or* xxh128; without xxhash the prober "confirms" md5 from width alone')
 def test_prober_does_not_confirm_ambiguous_width(monkeypatch):
     real = hashing.make_hasher
 

@@ -354,3 +354,21 @@ async def test_left_and_right_still_scroll_a_wide_table_in_list_mode(tmp_path):
         await pilot.pause()
         assert table.scroll_x == 0
         await pilot.press('q')
+
+
+async def test_the_keep_both_dialog_shows_the_names_that_will_be_created(tmp_path):
+    left, right = _tree(tmp_path / 'l'), _tree(tmp_path / 'r')
+    (left / 'f.txt').write_text('left')
+    (right / 'f.txt').write_text('rght')
+    app = _app(str(left), str(right), '--tag-left', 'laptop', '--tag-right', 'nas')
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'f.txt')
+        await pilot.press('b')
+        dialog = app.screen
+        assert isinstance(dialog, ConfirmScreen)
+        assert any('f.laptop.txt' in line and 'f.nas.txt' in line for line in dialog._paths)
+        await _confirm(pilot)
+        await _wait_until_idle(app, pilot)
+        await pilot.press('q')
+    assert (left / 'f.laptop.txt').read_text() == 'left' and (left / 'f.nas.txt').read_text() == 'rght'

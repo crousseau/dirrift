@@ -1405,7 +1405,7 @@ class DirRift(App):
         self._start_batch(tasks, f'Resolving → {keep.label}', f'resolved → {keep.label}')
 
     def action_keep_both(self) -> None:
-        """Park conflicts: suffix with LEFT/RIGHT, copy both to both sides."""
+        """Park conflicts: tag both names (--tag-left / --tag-right), copy both to both sides."""
         if self._guard_dry_run('keep-both'):
             return
         targets = self._get_action_target_entries()
@@ -1415,8 +1415,11 @@ class DirRift(App):
         if not resolvable:
             self._warn_refused(refused, 'parked')
             return
-        preview = [f'{e.rel_path}  →  .LEFT{e.left_path.suffix} + .RIGHT{e.right_path.suffix}'
-                   for e, _, _ in resolvable]
+        preview = []
+        for e, src, dst in resolvable:
+            left_name = tagged_name(src, self._tag_left).name
+            right_name = tagged_name(dst, self._tag_right).name
+            preview.append(f'{e.rel_path}  →  {left_name} + {right_name}')
         total = 2 * self._sum_sizes((e.side_size(Side.LEFT) or 0) + (e.side_size(Side.RIGHT) or 0)
                                     for e, _, _ in resolvable)
         self.push_screen(ConfirmScreen(f'Keep both versions for {len(resolvable)} file(s)?',

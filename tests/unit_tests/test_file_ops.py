@@ -241,11 +241,61 @@ class TestCopy:
         ops.copy(src, dst)
         assert dst.exists()
 
-    def test_overwrites_existing_destination(self, tmp_path, ops):
+    def test_overwrites_an_existing_destination_only_when_told_what_it_replaces(self, tmp_path, ops):
         src = _file(tmp_path / 'src.txt', b'new')
         dst = _file(tmp_path / 'dst.txt', b'old')
-        ops.copy(src, dst)
+        st = dst.stat()
+        ops.copy(src, dst, replacing=MutationRequirement(dst, st.st_size, st.st_mtime))
         assert dst.read_bytes() == b'new'
+
+    def test_refuses_an_existing_destination_by_default(self, tmp_path, ops):
+        src = _file(tmp_path / 'src.txt', b'new')
+        dst = _file(tmp_path / 'dst.txt', b'old')
+        with pytest.raises(OSError, match='not overwritten'):
+            ops.copy(src, dst)
+        assert dst.read_bytes() == b'old'
+        assert not (tmp_path / 'dst.txt.dirrift_tmp').exists()
+
+    def test_a_destination_appearing_during_the_copy_is_not_replaced(self, tmp_path, ops, monkeypatch):
+        """The preflight ran before a copy that can take minutes; someone wrote dst meanwhile."""
+        import shutil
+        src, dst = _file(tmp_path / 'src.txt', b'ours'), tmp_path / 'dst.txt'
+        real_copy2 = shutil.copy2
+
+        def _copy2_while_someone_writes_dst(a, b, *args, **kwargs):
+            dst.write_bytes(b'theirs')
+            return real_copy2(a, b, *args, **kwargs)
+
+        monkeypatch.setattr('dirrift.file_ops.shutil.copy2', _copy2_while_someone_writes_dst)
+        with pytest.raises(OSError, match='appeared during the copy'):
+            ops.copy(src, dst)
+        assert dst.read_bytes() == b'theirs'
+
+    def test_an_overwrite_target_modified_during_the_copy_is_not_replaced(self, tmp_path, ops, monkeypatch):
+        import shutil
+        src = _file(tmp_path / 'src.txt', b'keep this version')
+        dst = _file(tmp_path / 'dst.txt', b'old')
+        st = dst.stat()
+        real_copy2 = shutil.copy2
+
+        def _copy2_while_dst_is_edited(a, b, *args, **kwargs):
+            dst.write_bytes(b'edited meanwhile, longer')
+            return real_copy2(a, b, *args, **kwargs)
+
+        monkeypatch.setattr('dirrift.file_ops.shutil.copy2', _copy2_while_dst_is_edited)
+        with pytest.raises(OSError, match='not overwritten'):
+            ops.copy(src, dst, replacing=MutationRequirement(dst, st.st_size, st.st_mtime))
+        assert dst.read_bytes() == b'edited meanwhile, longer'
+
+    def test_filesystems_without_hard_links_still_get_the_copy(self, tmp_path, ops, monkeypatch):
+        def _no_hard_links(*_args, **_kwargs):
+            raise PermissionError(1, 'Operation not permitted')
+
+        monkeypatch.setattr('dirrift.file_ops.os.link', _no_hard_links)
+        src, dst = _file(tmp_path / 'src.txt', b'payload'), tmp_path / 'dst.txt'
+        ops.copy(src, dst)
+        assert dst.read_bytes() == b'payload'
+        assert not (tmp_path / 'dst.txt.dirrift_tmp').exists()
 
     def test_no_tmp_file_left_behind(self, tmp_path, ops):
         src, dst = _file(tmp_path / 'src.txt'), tmp_path / 'dst.txt'

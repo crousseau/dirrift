@@ -253,13 +253,27 @@ def test_copy_fsyncs_data_before_the_rename(tmp_path, monkeypatch):
     """On XFS a rename that lands before the data leaves a zero-length file after a crash."""
     from dirrift import file_ops
     events: list[str] = []
-    real_fsync, real_replace = os.fsync, os.replace
-    monkeypatch.setattr(file_ops.os, 'fsync', lambda fd: (events.append('fsync'), real_fsync(fd))[1])
-    monkeypatch.setattr(file_ops.os, 'replace', lambda a, b: (events.append('replace'), real_replace(a, b))[1])
+    real_fsync, real_replace, real_link = os.fsync, os.replace, os.link
+
+    def _fsync(fd):
+        events.append('fsync')
+        return real_fsync(fd)
+
+    def _replace(a, b):
+        events.append('publish')
+        return real_replace(a, b)
+
+    def _link(a, b, **kwargs):
+        events.append('publish')
+        return real_link(a, b, **kwargs)
+
+    monkeypatch.setattr(file_ops.os, 'fsync', _fsync)
+    monkeypatch.setattr(file_ops.os, 'replace', _replace)
+    monkeypatch.setattr(file_ops.os, 'link', _link)
     src = tmp_path / 'src.bin'
     src.write_bytes(b'payload')
     FileOps().copy(src, tmp_path / 'dst.bin')
-    assert events == ['fsync', 'replace', 'fsync']      # data, rename, directory entry
+    assert events == ['fsync', 'publish', 'fsync']      # data, final name, directory entry
 
 
 def test_copy_ignores_a_stale_tmp_symlink(tmp_path):

@@ -76,6 +76,27 @@ def _fsync_dir(path: Path) -> None:
         dbg(f'fsync({path}) failed: {exc}')
 
 
+def _rename_if_destination_free(tmp: Path, dst: Path) -> None:
+    """Rename *tmp* to *dst*, but refuse if *dst* already exists.
+
+    A plain rename silently replaces an existing *dst*.  Hard-linking *tmp* as
+    *dst* does not: ``os.link`` raises ``FileExistsError``, and does so
+    atomically.  The caller removes the *tmp* name afterwards.
+    Filesystems without hard links (FAT, some SMB mounts) fall back to
+    "check that *dst* is absent, then rename", which leaves a window of
+    microseconds instead of the length of the copy.
+    """
+    try:
+        os.link(tmp, dst, follow_symlinks=False)     # link a reproduced symlink, not its target
+    except FileExistsError:
+        raise OSError(f'destination appeared during the copy — not overwritten: {dst.name}') from None
+    except OSError as exc:
+        dbg(f'copy: hard link unavailable for {dst} ({exc}); falling back to check + replace')
+        if os.path.lexists(dst):
+            raise OSError(f'destination appeared during the copy — not overwritten: {dst.name}') from None
+        os.replace(tmp, dst)
+
+
 def _mutates(fn):
     """Decorator for FileOps methods that modify disk. Gates on dry_run."""
     @functools.wraps(fn)
@@ -190,13 +211,21 @@ class FileOps:
         return removed
 
     @_mutates
-    def copy(self, src: Path, dst: Path, verify_hash: str | None = None, *, follow_symlinks: bool = True) -> None:
+    def copy(self, src: Path, dst: Path, verify_hash: str | None = None, *, follow_symlinks: bool = True,
+             replacing: MutationRequirement | None = None) -> None:
         """Copy *src* → *dst* atomically via a temp file, with optional hash verify.
 
         When *follow_symlinks* is False a symlink is reproduced as a symlink:
         under ``--symlinks never`` the compared content **is** the link target
         string, so materialising the target here would resolve a difference the
         user never saw.
+
+        *replacing* says what may be replaced.  ``None`` (the default): *dst*
+        must not exist, and the copy refuses to replace anything that appeared
+        while it ran — the copy of a large file takes minutes, and the caller's
+        preflight only covered the moment before it started.  A ``MutationRequirement``:
+        *dst* is re-checked against it immediately before the replace, so a
+        version modified during the copy is not silently destroyed.
 
         .. WARNING::
             DISK MUTATION.
@@ -223,7 +252,13 @@ class FileOps:
                     if src_h != dst_h:
                         raise OSError(f'hash mismatch after copy: {src_h} != {dst_h}')
                 _fsync_file(tmp)   # data on disk BEFORE the name points at it
-            os.replace(tmp, dst)   # atomic replace; Path.rename() fails on Windows if dst exists
+            if replacing is None:
+                _rename_if_destination_free(tmp, dst)
+            else:
+                err = self.preflight(replacing)
+                if err is not None:
+                    raise OSError(f'{err} during the copy — not overwritten')
+                os.replace(tmp, dst)   # atomic replace; Path.rename() fails on Windows if dst exists
             _fsync_dir(dst.parent) # …and the rename itself survives a crash
         finally:
             try:

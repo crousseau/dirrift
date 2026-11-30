@@ -1351,14 +1351,17 @@ class DirRift(App):
 
     def _do_resolve(self, items: list[tuple[FileEntry, Path, Path]], keep: Side) -> None:
         lose = keep.other
-        tasks = [BatchTask(
-            entry=e, checks=(MutationRequirement.unchanged_since_scan(e, keep),
-                             MutationRequirement.unchanged_since_scan(e, lose)),
-            execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo,
-                            follow_symlinks=self._deref),
-            on_success=partial(self._resolve_on_success, e, keep),
-            label=src.name,
-        ) for e, src, dst in items]
+        tasks = []
+        for e, src, dst in items:
+            kept_requirement = MutationRequirement.unchanged_since_scan(e, keep)
+            lost_requirement = MutationRequirement.unchanged_since_scan(e, lose)      # the file about to be overwritten
+            tasks.append(BatchTask(
+                entry=e, checks=(kept_requirement, lost_requirement),
+                execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo,
+                                follow_symlinks=self._deref, replacing=lost_requirement),
+                on_success=partial(self._resolve_on_success, e, keep),
+                label=src.name,
+            ))
         self._start_batch(tasks, f'Resolving → {keep.label}', f'resolved → {keep.label}')
 
     def action_keep_both(self) -> None:

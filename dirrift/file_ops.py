@@ -29,7 +29,7 @@ from pathlib import Path
 
 from dirrift.hashing import hash_file
 from dirrift.model import MutationRequirement
-from dirrift.utils import dbg, same_object, tagged_name
+from dirrift.utils import dbg, full_fsync, same_object, tagged_name
 from dirrift.exceptions import AliasError
 
 
@@ -58,7 +58,7 @@ def _fsync_file(path: Path) -> None:
     if os.name == 'nt':                # FlushFileBuffers needs a writable handle — see above
         return
     with _raw_fd(path, os.O_RDONLY) as fd:
-        os.fsync(fd)
+        full_fsync(fd)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -71,7 +71,7 @@ def _fsync_dir(path: Path) -> None:
         return
     try:
         with _raw_fd(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)) as fd:
-            os.fsync(fd)
+            full_fsync(fd)
     except OSError as exc:
         dbg(f'fsync({path}) failed: {exc}')
 

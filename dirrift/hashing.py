@@ -52,7 +52,7 @@ import pyarrow.csv as pacsv
 
 from dirrift.model import (CACHE_COLUMNS, DEFAULT_CSV_SEP, ScannedFile, FileEntry,
                            FileStatus, Side, HASH_ALGOS, cache_columns)
-from dirrift.utils import dbg, is_hex_string, MIB, KIB, lock_exclusive, unlock
+from dirrift.utils import dbg, full_fsync, is_hex_string, MIB, KIB, lock_exclusive, unlock
 from dirrift.exceptions import DirriftError
 
 #: in-band failure markers — a leading NUL cannot occur in a hex digest
@@ -305,7 +305,7 @@ def _dump_rows(fh, columns: Sequence[str], rows: Iterable[Sequence[object]],
     if n_skipped:
         dbg(f'cache: {n_skipped:,} row(s) skipped, names not valid UTF-8')
     fh.flush()
-    os.fsync(fh.fileno())
+    full_fsync(fh.fileno())
     return n
 
 

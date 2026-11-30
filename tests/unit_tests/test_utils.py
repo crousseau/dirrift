@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dirrift.utils import (fmt_size, fmt_mtime, glob_to_regex, is_hex_string, posix_join,
+from dirrift.utils import (full_fsync, fmt_size, fmt_mtime, glob_to_regex, is_hex_string, posix_join,
                            resolve_workers, resolves_inside, sanitise_tag, tagged_name)
 
 
@@ -230,3 +230,50 @@ class TestResolvesInside:
         link = tmp_path / 'broken'
         link.symlink_to(tmp_path / 'nope')
         assert resolves_inside(link, tmp_path) in (True, False)   # resolves lexically; must not raise
+
+class TestFullFsync:
+    """macOS: fsync() leaves data in the drive's cache; F_FULLFSYNC commits it."""
+
+    MACOS_F_FULLFSYNC = 51               # the value on macOS; absent from fcntl on Linux
+
+    @pytest.fixture
+    def calls(self, monkeypatch):
+        import fcntl
+        log: list[str] = []
+        monkeypatch.setattr(os, 'fsync', lambda fd: log.append('fsync'))
+        monkeypatch.setattr(fcntl, 'fcntl', lambda fd, op: log.append(f'fcntl:{op}'))
+        return log
+
+    def test_uses_f_fullfsync_where_it_exists(self, tmp_path, monkeypatch, calls):
+        import fcntl
+        monkeypatch.setattr(fcntl, 'F_FULLFSYNC', self.MACOS_F_FULLFSYNC, raising=False)
+        with open(tmp_path / 'f', 'wb') as fh:
+            full_fsync(fh.fileno())
+        assert calls == [f'fcntl:{self.MACOS_F_FULLFSYNC}']
+
+    def test_falls_back_to_fsync_when_the_filesystem_refuses_it(self, tmp_path, monkeypatch, calls):
+        import fcntl
+
+        def _refused(fd, op):
+            raise OSError(45, 'Operation not supported')
+
+        monkeypatch.setattr(fcntl, 'F_FULLFSYNC', self.MACOS_F_FULLFSYNC, raising=False)
+        monkeypatch.setattr(fcntl, 'fcntl', _refused)
+        with open(tmp_path / 'f', 'wb') as fh:
+            full_fsync(fh.fileno())
+        assert calls == ['fsync']
+
+    def test_plain_fsync_elsewhere(self, tmp_path, monkeypatch, calls):
+        import fcntl
+        monkeypatch.delattr(fcntl, 'F_FULLFSYNC', raising=False)
+        with open(tmp_path / 'f', 'wb') as fh:
+            full_fsync(fh.fileno())
+        assert calls == ['fsync']
+
+    def test_copies_use_it(self, tmp_path, monkeypatch, calls):
+        import fcntl
+        from dirrift.file_ops import FileOps
+        monkeypatch.setattr(fcntl, 'F_FULLFSYNC', self.MACOS_F_FULLFSYNC, raising=False)
+        (tmp_path / 'src').write_bytes(b'payload')
+        FileOps().copy(tmp_path / 'src', tmp_path / 'dst')
+        assert calls == [f'fcntl:{self.MACOS_F_FULLFSYNC}'] * 2      # the file, then its directory

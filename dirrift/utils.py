@@ -182,6 +182,27 @@ def glob_to_regex(pat: str) -> str:
             i += 1
     return ''.join(out)
 
+def full_fsync(fd: int) -> None:
+    """Flush *fd* to stable storage, including the drive's own write cache.
+
+    On macOS ``fsync()`` only hands the data to the drive, which may keep it in
+    its volatile cache: a power cut can still lose it.  ``F_FULLFSYNC`` asks the
+    drive to commit.  Filesystems that refuse it (some network mounts) get a
+    plain ``fsync``, which is also what every other platform uses.
+    """
+    try:
+        import fcntl
+    except ImportError:                      # Windows
+        fcntl = None
+    if fcntl is not None and hasattr(fcntl, 'F_FULLFSYNC'):
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+        except OSError as exc:
+            dbg(f'F_FULLFSYNC refused ({exc}); using fsync')
+    os.fsync(fd)
+
+
 def lock_exclusive(fh) -> bool:
     """Take an advisory exclusive lock on *fh*, if the platform offers one.
 

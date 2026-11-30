@@ -322,16 +322,26 @@ def main(argv: list[str] | None = None) -> int:
             session = ComparisonSession(Config.from_args(opts))
             session.open_cache()
             warning = session.resolve_algo()
-        except DirriftError as exc:          # both CacheFormatError and CacheAlgoError
+        except (DirriftError, OSError, UnicodeError) as exc:   # unusable or unreadable cache
             print(f'error: {exc}', file=sys.stderr)
             return 2
         if warning:
             print(f'warning: {warning}', file=sys.stderr)
 
-        left, right = session.scan()
+        # An uncaught exception exits with 1, which a script reads as "differences
+        # found": every failure here must return 2 instead.
+        try:
+            left, right = session.scan()           # a root unmounted since the start
+        except OSError as exc:
+            print(f'error: scan failed: {exc}', file=sys.stderr)
+            return 2
         entries = session.compare(left, right)
         report(entries, fmt=opts.report_fmt)
-        n = session.flush_cache()
+        try:
+            n = session.flush_cache()
+        except (OSError, UnicodeError) as exc:
+            print(f'error: cache not written: {exc}', file=sys.stderr)
+            return 2
         if n:
             print(f'+{n} hashes → {opts.cache_out_path}', file=sys.stderr)
         return 1 if any(e.status != FileStatus.IDENTICAL for e in entries) else 0

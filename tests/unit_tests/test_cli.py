@@ -666,3 +666,41 @@ class TestReportNonUtf8Names:
         out = io.StringIO()
         report([_entry('café.txt', FileStatus.IDENTICAL)], fmt='json', file=out)
         assert 'café.txt' in out.getvalue()
+
+
+class TestReportModeFailuresExitWith2:
+    """Exit code 1 means "differences found": a crash must never produce it."""
+
+    def test_cache_write_failure(self, tmp_path, capsys, monkeypatch):
+        from dirrift.session import ComparisonSession
+        left = _tree(tmp_path / 'l', f='same')
+        right = _tree(tmp_path / 'r', f='same')
+        cache = tmp_path / 'cache.csv'
+        cache.write_text('file;md5;size_bytes;mtime_ns\n', encoding='utf-8')
+
+        def _read_only(self):
+            raise OSError(30, 'Read-only file system')
+
+        monkeypatch.setattr(ComparisonSession, 'flush_cache', _read_only)
+        assert main(['--report', '--cache', str(cache), '--update-cache', '-H', 'md5',
+                     str(left), str(right)]) == 2
+        assert 'cache not written' in capsys.readouterr().err
+
+    def test_root_vanishing_before_the_scan(self, tmp_path, capsys, monkeypatch):
+        from dirrift.session import ComparisonSession
+        left = _tree(tmp_path / 'l', f='x')
+        right = _tree(tmp_path / 'r', f='x')
+
+        def _unmounted(self):
+            raise FileNotFoundError(2, 'No such file or directory', str(right))
+
+        monkeypatch.setattr(ComparisonSession, 'scan', _unmounted)
+        assert main(['--report', str(left), str(right)]) == 2
+        assert 'scan failed' in capsys.readouterr().err
+
+    def test_undecodable_cache(self, tmp_path, capsys):
+        left = _tree(tmp_path / 'l', f='x')
+        right = _tree(tmp_path / 'r', f='x')
+        cache = tmp_path / 'cache.csv'
+        cache.write_bytes(b'file;md5;size_bytes;mtime_ns\n/\xff\xfe;' + b'a' * 32 + b';1;1\n')
+        assert main(['--report', '--cache', str(cache), '-H', 'md5', str(left), str(right)]) == 2

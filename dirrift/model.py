@@ -235,19 +235,33 @@ class DirNode:
 
 @dataclass(frozen=True)
 class MutationRequirement:
-    """State a mutation assumes; re-verified immediately before acting."""
-    path:       Path
-    size:       int | None   = None
-    mtime:      float | None = None
-    must_exist: bool         = True
+    """State a mutation assumes; re-verified immediately before acting.
+
+    *follow_symlinks*: if *path* is a symlink, check the file it points to, as
+    the scan measured it, rather than the link itself.
+    """
+    path:            Path
+    size:            int | None   = None
+    mtime:           float | None = None
+    must_exist:      bool         = True
+    follow_symlinks: bool         = False
 
     @classmethod
-    def unchanged_since_scan(cls, entry: FileEntry, side: Side) -> MutationRequirement:
-        """The state recorded for one side of *entry* at scan time."""
+    def unchanged_since_scan(cls, entry: FileEntry, side: Side, *,
+                             follow_symlinks: bool = False) -> MutationRequirement:
+        """The state recorded for one side of *entry* at scan time.
+
+        *follow_symlinks* says the scan followed symlinks (``--symlinks safe`` or
+        ``always``).  It only matters for a side the scan recorded as a regular file:
+        a link the scan did not follow (kind SYMLINK) was recorded as the link
+        itself, and is checked as the link itself.
+        """
         path = entry.side_path(side)
         if path is None:
             raise ValueError(f'{entry.rel_path}: no {side.label} path to check')
-        return cls(path, entry.side_size(side), entry.side_mtime(side))
+        scan_measured_the_target = follow_symlinks and entry.side_kind(side) is FileKind.REGULAR
+        return cls(path, entry.side_size(side), entry.side_mtime(side),
+                   follow_symlinks=scan_measured_the_target)
 
     @classmethod
     def absent(cls, path: Path) -> MutationRequirement:

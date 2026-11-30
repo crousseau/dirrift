@@ -1174,9 +1174,9 @@ class DirRift(App):
             # twin must still be exactly as scanned (a stat, not a re-hash), and
             # must not be this very file seen through a second path.
             twin = e.side_path(side.other) if e.status is FileStatus.IDENTICAL else None
-            checks = (MutationRequirement.unchanged_since_scan(e, side),)
+            checks = (self._unchanged_since_scan(e, side),)
             if twin is not None:
-                checks += (MutationRequirement.unchanged_since_scan(e, side.other),)
+                checks += (self._unchanged_since_scan(e, side.other),)
             tasks.append(BatchTask(entry=e, checks=checks, execute=partial(self._file_ops.delete, p, twin=twin),
                                    on_success=partial(self._clear_side, e, side), label=p.name, prune_from=p.parent))
         self._start_batch(tasks, f'Deleting from {side.label}', 'deleted')
@@ -1232,13 +1232,17 @@ class DirRift(App):
             dst_side = src_side.other
             tasks.append(BatchTask(
                 entry=e,
-                checks=(MutationRequirement.unchanged_since_scan(e, src_side), MutationRequirement.absent(dst)),
+                checks=(self._unchanged_since_scan(e, src_side), MutationRequirement.absent(dst)),
                 execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo,
                                 follow_symlinks=self._deref, confine_to=self._confinement_root(dst_side)),
                 on_success=partial(self._copy_on_success, e, dst, src_side),
                 label=src.name,
             ))
         self._start_batch(tasks, 'Copying', 'copied')
+
+    def _unchanged_since_scan(self, entry: FileEntry, side: Side) -> MutationRequirement:
+        """What must still hold for one side of *entry* before it is changed."""
+        return MutationRequirement.unchanged_since_scan(entry, side, follow_symlinks=self._deref)
 
     def _confinement_root(self, side: Side) -> Path | None:
         """Root a copy into *side* must stay inside, or None when links are part of the tree.
@@ -1367,8 +1371,8 @@ class DirRift(App):
         lose = keep.other
         tasks = []
         for e, src, dst in items:
-            kept_requirement = MutationRequirement.unchanged_since_scan(e, keep)
-            lost_requirement = MutationRequirement.unchanged_since_scan(e, lose)      # the file about to be overwritten
+            kept_requirement = self._unchanged_since_scan(e, keep)
+            lost_requirement = self._unchanged_since_scan(e, lose)      # the file about to be overwritten
             tasks.append(BatchTask(
                 entry=e, checks=(kept_requirement, lost_requirement),
                 execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo,
@@ -1405,8 +1409,8 @@ class DirRift(App):
             r_tag = tagged_name(dst, self._tag_right)
             tasks.append(BatchTask(
                 entry=e,
-                checks=(MutationRequirement.unchanged_since_scan(e, Side.LEFT),
-                        MutationRequirement.unchanged_since_scan(e, Side.RIGHT),
+                checks=(self._unchanged_since_scan(e, Side.LEFT),
+                        self._unchanged_since_scan(e, Side.RIGHT),
                         MutationRequirement.absent(l_tag), MutationRequirement.absent(r_tag),
                         MutationRequirement.absent(dst.parent / l_tag.name),
                         MutationRequirement.absent(src.parent / r_tag.name)),

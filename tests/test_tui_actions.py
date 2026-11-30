@@ -235,6 +235,24 @@ async def test_deleting_the_file_a_followed_symlink_points_to_is_refused(tmp_pat
     assert (right / 'f').read_text() == 'only copy'
 
 
+async def test_deleting_an_unchanged_followed_symlink_removes_the_link_only(tmp_path):
+    """--symlinks safe: left/f is a link to left/real.  It used to be refused as "changed"."""
+    left = _tree(tmp_path / 'l', real='same content')
+    right = _tree(tmp_path / 'r', f='same content', real='same content')
+    (left / 'f').symlink_to('real')               # the link is 4 bytes, its target 12
+    app = _app(str(left), str(right), '-i', '--symlinks', 'safe')
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'f')
+        await pilot.press('d')
+        await _confirm(pilot)
+        await _wait_until_idle(app, pilot)
+        assert not isinstance(app.screen, ConfirmScreen)       # no failure report
+        await pilot.press('q')
+    assert not (left / 'f').is_symlink()
+    assert (left / 'real').read_text() == 'same content' and (right / 'f').read_text() == 'same content'
+
+
 async def test_copy_to_the_missing_side_does_not_write_through_a_symlinked_directory(tmp_path):
     """--symlinks never: right/data is a link, not part of the tree; its target must stay untouched."""
     left = _tree(tmp_path / 'l', data__f='payload')

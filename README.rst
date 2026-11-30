@@ -462,7 +462,7 @@ large trees:
 - it must still have the size and mtime recorded at scan time;
 - it must not be the very same file reached through a second path
   (hard links in different directories are fine — removing one link loses
-  nothing);
+  nothing), nor a symlink leading to the file about to be deleted;
 - after the delete it must still exist.  If it does not, the two trees
   share storage: the batch stops at once and nothing else is attempted.
 
@@ -480,6 +480,11 @@ fails if a file appeared there while the copy ran; an overwrite (``<`` / ``>``)
 fails if the version being replaced was modified while the copy ran.  With
 ``--symlinks never``, a copy to the missing side does not write through a
 symlinked directory into wherever it points.
+
+With ``--symlinks safe`` or ``always``, a followed link is compared through the
+file it points to, and that file is what the re-check looks at.  An action on
+the link itself changes the link, never its target: a delete removes the link,
+an overwrite replaces the link with a regular file, keep-both renames the link.
 
 
 Subset detection

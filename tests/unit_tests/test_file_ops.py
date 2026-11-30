@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from dirrift.file_ops import FileOps
-from dirrift.model import MutationRequirement, FileEntry, FileStatus, Side, UNKNOWN_SIZE
+from dirrift.exceptions import AliasError
+from dirrift.model import MutationRequirement, FileEntry, FileKind, FileStatus, Side, UNKNOWN_SIZE
 
 
 @pytest.fixture
@@ -144,6 +145,46 @@ class TestUnchangedSinceScan:
             MutationRequirement.unchanged_since_scan(e, Side.LEFT)
 
 
+class TestFollowedSymlinks:
+    """``--symlinks safe/always``: the scan recorded the size and mtime of the file a link points to."""
+
+    def _link_entry(self, tmp_path, kind: FileKind = FileKind.REGULAR) -> tuple[FileEntry, Path]:
+        target = _file(tmp_path / 'target.txt', b'x' * 1000)
+        link = tmp_path / 'link.txt'
+        link.symlink_to(target)
+        st = target.stat()
+        entry = FileEntry(rel_path='link.txt', status=FileStatus.IDENTICAL,
+                          left_path=link, left_size=st.st_size, left_mtime=st.st_mtime, left_kind=kind)
+        return entry, target
+
+    def test_an_unchanged_target_passes(self, tmp_path, ops):
+        entry, _ = self._link_entry(tmp_path)
+        assert ops.preflight(MutationRequirement.unchanged_since_scan(entry, Side.LEFT, follow_symlinks=True)) is None
+
+    def test_a_changed_target_is_refused(self, tmp_path, ops):
+        entry, target = self._link_entry(tmp_path)
+        target.write_bytes(b'y' * 2000)
+        err = ops.preflight(MutationRequirement.unchanged_since_scan(entry, Side.LEFT, follow_symlinks=True))
+        assert err is not None and 'size changed' in err
+
+    def test_a_dangling_link_is_gone(self, tmp_path, ops):
+        entry, target = self._link_entry(tmp_path)
+        target.unlink()
+        err = ops.preflight(MutationRequirement.unchanged_since_scan(entry, Side.LEFT, follow_symlinks=True))
+        assert err is not None and 'gone' in err
+
+    def test_a_link_the_scan_did_not_follow_is_checked_as_a_link(self, tmp_path):
+        """--symlinks safe leaves links that point outside the root as links (kind SYMLINK)."""
+        entry, _ = self._link_entry(tmp_path, kind=FileKind.SYMLINK)
+        req = MutationRequirement.unchanged_since_scan(entry, Side.LEFT, follow_symlinks=True)
+        assert req.follow_symlinks is False
+
+    def test_without_follow_the_link_itself_is_compared(self, tmp_path, ops):
+        """--symlinks never: a regular file replaced by a link is a change."""
+        entry, _ = self._link_entry(tmp_path)
+        assert ops.preflight(MutationRequirement.unchanged_since_scan(entry, Side.LEFT)) is not None
+
+
 # ── delete ────────────────────────────────────────────────────────────────────
 
 class TestDelete:
@@ -163,6 +204,44 @@ class TestDelete:
     def test_missing_file_raises(self, tmp_path, ops):
         with pytest.raises(OSError):
             ops.delete(tmp_path / 'nope.txt')
+
+    def test_refuses_when_the_other_copy_is_a_symlink_to_this_file(self, tmp_path, ops):
+        """--symlinks always: right/f -> left/f compares IDENTICAL, but it is the only copy."""
+        f = _file(tmp_path / 'l' / 'f', b'only copy')
+        twin = tmp_path / 'r' / 'f'
+        twin.parent.mkdir()
+        twin.symlink_to(f)
+        with pytest.raises(AliasError, match='symlink'):
+            ops.delete(f, twin=twin)
+        assert f.read_bytes() == b'only copy'
+
+    def test_refuses_when_the_other_copy_reaches_this_file_through_two_links(self, tmp_path, ops):
+        f = _file(tmp_path / 'l' / 'f', b'only copy')
+        hop = tmp_path / 'elsewhere'
+        hop.symlink_to(f)
+        twin = tmp_path / 'r' / 'f'
+        twin.parent.mkdir()
+        twin.symlink_to(hop)
+        with pytest.raises(AliasError):
+            ops.delete(f, twin=twin)
+        assert f.read_bytes() == b'only copy'
+
+    def test_deleting_a_link_to_the_other_copy_removes_only_the_link(self, tmp_path, ops):
+        twin = _file(tmp_path / 'r' / 'f', b'data')
+        link = tmp_path / 'l' / 'f'
+        link.parent.mkdir()
+        link.symlink_to(twin)
+        ops.delete(link, twin=twin)
+        assert not os.path.lexists(link)
+        assert twin.read_bytes() == b'data'
+
+    def test_a_hard_link_as_the_other_copy_is_allowed(self, tmp_path, ops):
+        f = _file(tmp_path / 'l' / 'f', b'data')
+        twin = tmp_path / 'r' / 'f'
+        twin.parent.mkdir()
+        os.link(f, twin)
+        ops.delete(f, twin=twin)
+        assert twin.read_bytes() == b'data'
 
     def test_dry_run_raises_and_keeps_file(self, tmp_path, dry_ops):
         f = _file(tmp_path / 'f.txt')

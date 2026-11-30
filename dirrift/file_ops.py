@@ -89,6 +89,17 @@ def _refuse_symlinked_parents(dst: Path, root: Path) -> None:
             raise OSError(f'{here.relative_to(root)} is a symlink — not writing through it: {dst.name}')
 
 
+def _leads_to_same_file(link: Path, path: Path) -> bool:
+    """True when following *link* ends at the file *path* is, or at the file it points to.
+
+    Compared by resolved name and by inode, so a bind mount between the two
+    names does not hide it.  A false positive only refuses a delete.
+    """
+    if os.path.realpath(link) == os.path.realpath(path):
+        return True
+    return same_object(os.stat(link), os.stat(path))
+
+
 def _rename_if_destination_free(tmp: Path, dst: Path) -> None:
     """Rename *tmp* to *dst*, but refuse if *dst* already exists.
 
@@ -145,7 +156,10 @@ class FileOps:
     def preflight(self, req: MutationRequirement) -> str | None:
         """Verify file exists and hasn't changed.  Returns error string or None."""
         try:
-            st = req.path.lstat()
+            if req.must_exist and req.follow_symlinks:
+                st = req.path.stat()        # the file a symlink points to, as the scan saw it
+            else:
+                st = req.path.lstat()
         except FileNotFoundError:
             return None if not req.must_exist else f'gone: {req.path.name}'
         except OSError as exc:
@@ -191,14 +205,22 @@ class FileOps:
         Hard links are fine: two entries in two different directories sharing
         an inode lose nothing when one goes, so the test is on the *parent
         directories*, not on the files.
+
+        A *twin* that is itself a symlink leading to *path* is refused too
+        (``--symlinks always``): once *path* is gone, the link leads nowhere.
+        When *path* is a symlink to the same file as *twin*, the delete is refused
+        as well, although only the link would go: stricter than needed, never unsafe.
         """
         if twin is not None:
             try:
                 same_dir = same_object(os.stat(path.parent), os.stat(twin.parent))
+                twin_is_a_link_to_path = twin.is_symlink() and _leads_to_same_file(twin, path)
             except OSError as exc:
                 raise OSError(f'cannot verify the other copy of {path.name}: {exc}') from exc
             if same_dir:
                 raise AliasError(f'{path} and {twin} are the same file seen twice — deleting one would delete both')
+            if twin_is_a_link_to_path:
+                raise AliasError(f'{twin} is a symlink to {path} — deleting {path.name} would leave no copy')
         path.unlink()
         if twin is not None and not os.path.lexists(twin):
             raise AliasError(f'{twin} disappeared when {path} was deleted — the two trees share storage; batch stopped')

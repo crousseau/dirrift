@@ -315,7 +315,6 @@ def test_prober_does_not_confirm_ambiguous_width(monkeypatch):
     assert cache.check_algo('md5').status != 'confirmed'
 
 
-@_bug('preflight lstat()s the link while the scan recorded the target size/mtime → every action refused')
 def test_preflight_accepts_unchanged_followed_symlink(tmp_path):
     root = tmp_path / 'root'
     root.mkdir()
@@ -324,7 +323,8 @@ def test_preflight_accepts_unchanged_followed_symlink(tmp_path):
     sf = scan_directory(root, symlinks=SymlinkMode.SAFE)['link.txt']
     assert sf.kind is FileKind.REGULAR
     entry = FileEntry.from_scan('link.txt', FileStatus.IDENTICAL, sf, sf)
-    assert FileOps().preflight(MutationRequirement.unchanged_since_scan(entry, Side.LEFT)) is None
+    req = MutationRequirement.unchanged_since_scan(entry, Side.LEFT, follow_symlinks=True)
+    assert FileOps().preflight(req) is None
 
 
 def test_copy_refuses_destination_outside_tree(tmp_path):

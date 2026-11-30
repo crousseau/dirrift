@@ -120,7 +120,10 @@ Non-interactive (script mode)
     dirrift --report --report-fmt csv <left> <right> > diff.csv
 
 When ``--report`` is passed or stdout is not a TTY, dirrift prints a
-parseable diff and exits.  Formats: ``tsv`` (default), ``csv``.
+parseable diff and exits.  Formats: ``tsv`` (default), ``csv``, ``json``.
+A file name that is not valid UTF-8 (latin-1 names from old Samba or Windows
+shares) is written as its original bytes in TSV/CSV, and as ``\udcXX`` escapes
+in JSON.
 
 Exit codes:
 
@@ -135,7 +138,9 @@ Exit codes:
    * - ``1``
      - Differences found
    * - ``2``
-     - Error — bad arguments, missing directory, unavailable hash algorithm
+     - Error — bad arguments, missing or unmounted directory, unavailable hash
+       algorithm, unusable cache, cache not written.  A failure never exits with
+       ``1``, so ``1`` always means the comparison ran and found differences.
 
 ::
 
@@ -164,6 +169,9 @@ It needs a path, a hash, a size **and a modification-time** column; a cache
 without mtimes is refused, because path and size alone would let a file edited
 in place keep its old digest and be reported identical to a copy it no longer
 matches.  Rebuild such a cache with ``--make-cache``.
+
+Files whose name is not valid UTF-8 are left out of the caches dirrift writes
+(the CSV is UTF-8); they are simply hashed again on every run.
 
 .. NOTE::
     dirrift checks that the cache's digests match the algorithm it is about to
@@ -457,6 +465,12 @@ how many could not be verified, and how many are not currently on screen
 Copies and overwrites write to a temporary file, verify its hash, flush it to
 disk (``fsync``) and only then rename it into place, so a crash or power cut
 leaves either the old version or the new one, never an empty file.
+
+A copy never replaces something it did not check.  Copying to the missing side
+fails if a file appeared there while the copy ran; an overwrite (``<`` / ``>``)
+fails if the version being replaced was modified while the copy ran.  With
+``--symlinks never``, a copy to the missing side does not write through a
+symlinked directory into wherever it points.
 
 
 Subset detection

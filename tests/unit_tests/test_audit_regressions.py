@@ -278,7 +278,6 @@ def test_copy_ignores_a_stale_tmp_symlink(tmp_path):
 #  Still open
 # ══════════════════════════════════════════════════════════════════════════════
 
-@_bug('_repair_trailing_newline seeks one *byte* back in text mode → UnicodeDecodeError')
 def test_append_to_cache_ending_in_multibyte_char_without_newline(tmp_path):
     cache = tmp_path / 'foreign.csv'
     cache.write_bytes(f'md5;size_bytes;mtime_ns;file\n{MD5_OF_HELLO};5;1;/x/café'.encode())

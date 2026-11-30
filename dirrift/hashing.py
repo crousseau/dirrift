@@ -301,19 +301,23 @@ def write_cache_csv(path: Path, columns: Sequence[str],
         tmp.unlink(missing_ok=True)
 
 
-def _repair_trailing_newline(fh) -> int:
-    """Ensure the file ends with a newline.  Returns its size in characters.
+def _repair_trailing_newline(fh, path: Path) -> int:
+    """Ensure the file ends with a newline.  Returns its size in bytes.
 
     A cache exported by another tool may lack a final newline; appending
     blindly would glue our first row onto their last one, destroying both.
+
+    The last byte is read through a separate *binary* handle: seeking one byte
+    back in the text handle lands inside a multi-byte character (``café``) and
+    the decode raises ``UnicodeDecodeError``.  *fh* is in append mode, so the
+    newline it writes still goes to the end of the file.
     """
-    fh.seek(0, os.SEEK_END)
-    size = fh.tell()
+    size = os.fstat(fh.fileno()).st_size
     if size:
-        fh.seek(size - 1)
-        if fh.read(1) != '\n':
-            fh.write('\n')
-        fh.seek(0, os.SEEK_END)
+        with open(path, 'rb') as raw:
+            raw.seek(-1, os.SEEK_END)
+            if raw.read(1) != b'\n':
+                fh.write('\n')
     return size
 
 
@@ -323,7 +327,7 @@ def append_cache_csv(path: Path, columns: Sequence[str],
     with open(path, 'a+', newline='', encoding='utf-8') as fh:
         lock_exclusive(fh)
         try:
-            size = _repair_trailing_newline(fh)
+            size = _repair_trailing_newline(fh, path)
             return _dump_rows(fh, columns, rows, sep, header=(size == 0))
         finally:
             unlock(fh)

@@ -426,7 +426,16 @@ When two files differ, you have four choices:
    cross-copy so both sides have both versions, then sort it out later
 
 Option 4 is useful when you have a large folder with 3 files totalling a few MB
-that differ and you just want to sync now and decide later.
+that differ and you just want to sync now and decide later.  The suffixes
+follow ``--tag-left`` / ``--tag-right``.  Two limits:
+
+- If one of the cross-copies fails (disk full, permissions), the renames are
+  **not** undone: both versions are still there, under their suffixed names,
+  and the summary lists the failure.
+- The four target names are checked microseconds before the renames, and a
+  rename replaces an existing name.  A file created under exactly one of those
+  names in that window would be replaced.  The cross-copies themselves never
+  replace anything.
 
 
 Overlap detection

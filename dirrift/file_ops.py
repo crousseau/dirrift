@@ -308,6 +308,15 @@ class FileOps:
         .. WARNING::
             DISK MUTATION — 2 renames + 2 copies.
 
+        Not transactional, by choice:
+
+        - a failed cross-copy leaves the renames in place (both versions are
+          still on disk, under their tagged names) and re-raises;
+        - the four target names are checked immediately before the renames, but
+          ``rename`` itself replaces: a file created under one of those names in
+          the microseconds in between would be replaced.  The cross-copies go through
+          ``copy()``, which refuses to replace an existing file, so they never overwrite anything.
+
         Returns (left_tagged, right_tagged).
         """
 
@@ -326,7 +335,7 @@ class FileOps:
             self.copy(r_tag, left.parent  / r_tag.name, verify_hash=verify_hash, follow_symlinks=follow_symlinks)
         except OSError:
             dbg(f'keep_both: copies failed, tree left with {l_tag.name}/{r_tag.name}')
-            raise  # FIXME: renames are NOT rolled back -> document
+            raise                          # renames kept on purpose: see the docstring
         _fsync_dir(left.parent)            # the two renames (copies already synced theirs)
         _fsync_dir(right.parent)
         return l_tag, r_tag

@@ -126,7 +126,7 @@ class TestPreflightAll:
         assert err and 'gone2.txt' in err
 
 
-class TestExpectedOfSide:
+class TestUnchangedSinceScan:
     def _entry(self, tmp_path) -> FileEntry:
         return FileEntry(rel_path='f.txt', status=FileStatus.DIFFERENT,
                          left_path=tmp_path / 'l' / 'f.txt',  left_size=10,  left_mtime=1000.0,
@@ -134,8 +134,8 @@ class TestExpectedOfSide:
 
     @pytest.mark.parametrize('side, size, mtime', [(Side.LEFT, 10, 1000.0), (Side.RIGHT, 20, 2000.0)])
     def test_captures_recorded_state(self, tmp_path, side, size, mtime):
-        exp = MutationRequirement.unchanged_since_scan(self._entry(tmp_path), side)
-        assert (exp.size, exp.mtime, exp.must_exist) == (size, mtime, True)
+        req = MutationRequirement.unchanged_since_scan(self._entry(tmp_path), side)
+        assert (req.size, req.mtime, req.must_exist) == (size, mtime, True)
 
     def test_missing_side_raises(self, tmp_path):
         e = FileEntry(rel_path='f.txt', status=FileStatus.RIGHT_ONLY,

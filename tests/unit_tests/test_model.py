@@ -276,14 +276,14 @@ class TestMutationRequirement:
             e.size = 1
 
 
-class TestExpectedOfSide:
+class TestUnchangedSinceScan:
     @pytest.mark.parametrize('side, path, size, mtime', [
         (Side.LEFT,  Path('/l/sub/f.txt'), 100, 1000.0),
         (Side.RIGHT, Path('/r/sub/f.txt'), 200, 2000.0),
     ])
     def test_captures_the_recorded_state(self, side, path, size, mtime):
-        exp = MutationRequirement.unchanged_since_scan(entry(), side)
-        assert (exp.path, exp.size, exp.mtime) == (path, size, mtime)
+        req = MutationRequirement.unchanged_since_scan(entry(), side)
+        assert (req.path, req.size, req.mtime) == (path, size, mtime)
 
     def test_requires_existence(self):
         assert MutationRequirement.unchanged_since_scan(entry(), Side.LEFT).must_exist is True
@@ -301,7 +301,7 @@ class TestExpectedOfSide:
         assert MutationRequirement.unchanged_since_scan(e, Side.LEFT).size == UNKNOWN_SIZE
 
 
-class TestExpectedAbsent:
+class TestAbsent:
     def test_must_exist_is_false(self):
         assert MutationRequirement.absent(Path('/a')).must_exist is False
 

@@ -28,7 +28,7 @@ import stat
 from pathlib import Path
 
 from dirrift.hashing import hash_file
-from dirrift.model import Expected
+from dirrift.model import MutationRequirement
 from dirrift.utils import dbg, same_object, tagged_name
 from dirrift.exceptions import AliasError
 
@@ -100,27 +100,27 @@ class FileOps:
     def dry_run(self) -> bool:
         return self._dry_run
 
-    def preflight(self, pre: Expected) -> str | None:
+    def preflight(self, req: MutationRequirement) -> str | None:
         """Verify file exists and hasn't changed.  Returns error string or None."""
         try:
-            st = pre.path.lstat()
+            st = req.path.lstat()
         except FileNotFoundError:
-            return None if not pre.must_exist else f'gone: {pre.path.name}'
+            return None if not req.must_exist else f'gone: {req.path.name}'
         except OSError as exc:
-            return f'unreadable: {pre.path.name} ({exc})'
-        if not pre.must_exist:
-            return f'destination appeared: {pre.path.name}'          # data-loss guard
+            return f'unreadable: {req.path.name} ({exc})'
+        if not req.must_exist:
+            return f'destination appeared: {req.path.name}'          # data-loss guard
         if stat.S_ISDIR(st.st_mode):
-            return f'is a directory: {pre.path.name}'
-        if pre.size is not None and pre.size >= 0 and st.st_size != pre.size:  # size < 0 == "unknown size" sentinel
-            return f'size changed: {pre.path.name} ({pre.size} → {st.st_size})'
-        if pre.mtime is not None and abs(st.st_mtime - pre.mtime) > 0.01:
-            return f'mtime changed: {pre.path.name}'
+            return f'is a directory: {req.path.name}'
+        if req.size is not None and req.size >= 0 and st.st_size != req.size:  # size < 0 == "unknown size" sentinel
+            return f'size changed: {req.path.name} ({req.size} → {st.st_size})'
+        if req.mtime is not None and abs(st.st_mtime - req.mtime) > 0.01:
+            return f'mtime changed: {req.path.name}'
         return None
 
-    def preflight_all(self, checks: tuple[Expected, ...]) -> str | None:
-        for pre in checks:
-            err = self.preflight(pre)
+    def preflight_all(self, checks: tuple[MutationRequirement, ...]) -> str | None:
+        for req in checks:
+            err = self.preflight(req)
             if err is not None:
                 return err
         return None

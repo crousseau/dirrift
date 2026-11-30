@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from dirrift.model import (BAR_ORDER, BAR_STYLES, BAR_WIDTH, CACHE_COLUMNS, COL_KEYS,
-                           DEFAULT_HASH, DirNode, Expected, FileEntry, FileKind,
+                           DEFAULT_HASH, DirNode, MutationRequirement, FileEntry, FileKind,
                            FileStatus, HASH_ALGOS, SORT_KEYS, STATUS_ICON, STATUS_ORDER,
                            STATUS_STYLE, SUMMARY_GLYPHS, ScannedFile, Side, SymlinkMode,
                            UNKNOWN_SIZE, UNKNOWN_ST_DEV, cache_columns)
@@ -258,20 +258,20 @@ class TestFileEntryFromScan:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  Expected — the preflight contract
+#  MutationRequirement — the preflight contract
 # ══════════════════════════════════════════════════════════════════════════════
 
-class TestExpected:
+class TestMutationRequirement:
     def test_defaults_require_existence(self):
-        assert Expected(Path('/a')).must_exist is True
+        assert MutationRequirement(Path('/a')).must_exist is True
 
     def test_defaults_constrain_nothing_else(self):
-        e = Expected(Path('/a'))
+        e = MutationRequirement(Path('/a'))
         assert e.size is None and e.mtime is None
 
     def test_is_frozen(self):
         """Checks are handed to worker threads — they must not be mutable."""
-        e = Expected(Path('/a'))
+        e = MutationRequirement(Path('/a'))
         with pytest.raises(Exception):
             e.size = 1
 
@@ -282,35 +282,35 @@ class TestExpectedOfSide:
         (Side.RIGHT, Path('/r/sub/f.txt'), 200, 2000.0),
     ])
     def test_captures_the_recorded_state(self, side, path, size, mtime):
-        exp = Expected.of_side(entry(), side)
+        exp = MutationRequirement.unchanged_since_scan(entry(), side)
         assert (exp.path, exp.size, exp.mtime) == (path, size, mtime)
 
     def test_requires_existence(self):
-        assert Expected.of_side(entry(), Side.LEFT).must_exist is True
+        assert MutationRequirement.unchanged_since_scan(entry(), Side.LEFT).must_exist is True
 
     @pytest.mark.parametrize('side', [Side.LEFT, Side.RIGHT])
     def test_missing_side_raises(self, side):
         """A caller asking to mutate a side that was never there is a bug, not a skip."""
         kwargs = {f'{side.value}_path': None}
         with pytest.raises(ValueError, match=side.label):
-            Expected.of_side(entry(**kwargs), side)
+            MutationRequirement.unchanged_since_scan(entry(**kwargs), side)
 
     def test_unknown_size_sentinel_is_carried_through(self):
         """preflight decides what to do with it — the model just records it."""
         e = entry(left_size=UNKNOWN_SIZE)
-        assert Expected.of_side(e, Side.LEFT).size == UNKNOWN_SIZE
+        assert MutationRequirement.unchanged_since_scan(e, Side.LEFT).size == UNKNOWN_SIZE
 
 
 class TestExpectedAbsent:
     def test_must_exist_is_false(self):
-        assert Expected.absent(Path('/a')).must_exist is False
+        assert MutationRequirement.absent(Path('/a')).must_exist is False
 
     def test_no_size_or_mtime_constraint(self):
-        e = Expected.absent(Path('/a'))
+        e = MutationRequirement.absent(Path('/a'))
         assert e.size is None and e.mtime is None
 
     def test_path_is_kept(self):
-        assert Expected.absent(Path('/a/b')).path == Path('/a/b')
+        assert MutationRequirement.absent(Path('/a/b')).path == Path('/a/b')
 
 
 # ══════════════════════════════════════════════════════════════════════════════

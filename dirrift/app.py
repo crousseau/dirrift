@@ -20,7 +20,8 @@ from textual.containers import Vertical
 from textual.widgets import Header, Static, DataTable, Footer
 
 from dirrift.model import (FileEntry, DirNode, ViewMode, SORT_KEYS, FileStatus, STATUS_ORDER,
-                           STATUS_STYLE, STATUS_ICON, COL_KEYS, BatchTask, Side, FileKind, SUMMARY_GLYPHS, Expected)
+                           STATUS_STYLE, STATUS_ICON, COL_KEYS, BatchTask, Side, FileKind, SUMMARY_GLYPHS,
+                           MutationRequirement)
 from dirrift.file_ops import FileOps
 from dirrift.summary import delete_breakdown, overwrite_warning, selection_notes, similarity_bar, subset_relation
 from dirrift.file_diffs import is_text_file, _TUI_PROGS, _GUI_PROGS, builtin_diff
@@ -1173,9 +1174,9 @@ class DirRift(App):
             # twin must still be exactly as scanned (a stat, not a re-hash), and
             # must not be this very file seen through a second path.
             twin = e.side_path(side.other) if e.status is FileStatus.IDENTICAL else None
-            checks = (Expected.of_side(e, side),)
+            checks = (MutationRequirement.unchanged_since_scan(e, side),)
             if twin is not None:
-                checks += (Expected.of_side(e, side.other),)
+                checks += (MutationRequirement.unchanged_since_scan(e, side.other),)
             tasks.append(BatchTask(entry=e, checks=checks, execute=partial(self._file_ops.delete, p, twin=twin),
                                    on_success=partial(self._clear_side, e, side), label=p.name, prune_from=p.parent))
         self._start_batch(tasks, f'Deleting from {side.label}', 'deleted')
@@ -1227,7 +1228,7 @@ class DirRift(App):
 
     def _do_copy(self, items: list[tuple[FileEntry, Path, Path, Side]]) -> None:
         tasks = [BatchTask(
-            entry=e, checks=(Expected.of_side(e, src_side), Expected.absent(dst)),
+            entry=e, checks=(MutationRequirement.unchanged_since_scan(e, src_side), MutationRequirement.absent(dst)),
             execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo,
                             follow_symlinks=self._deref),  # FIXME: missing method
             on_success=partial(self._copy_on_success, e, dst, src_side),
@@ -1351,7 +1352,8 @@ class DirRift(App):
     def _do_resolve(self, items: list[tuple[FileEntry, Path, Path]], keep: Side) -> None:
         lose = keep.other
         tasks = [BatchTask(
-            entry=e, checks=(Expected.of_side(e, keep), Expected.of_side(e, lose)),
+            entry=e, checks=(MutationRequirement.unchanged_since_scan(e, keep),
+                             MutationRequirement.unchanged_since_scan(e, lose)),
             execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo,
                             follow_symlinks=self._deref),
             on_success=partial(self._resolve_on_success, e, keep),
@@ -1386,10 +1388,11 @@ class DirRift(App):
             r_tag = tagged_name(dst, self._tag_right)
             tasks.append(BatchTask(
                 entry=e,
-                checks=(Expected.of_side(e, Side.LEFT), Expected.of_side(e, Side.RIGHT),
-                        Expected.absent(l_tag), Expected.absent(r_tag),
-                        Expected.absent(dst.parent / l_tag.name),
-                        Expected.absent(src.parent / r_tag.name)),
+                checks=(MutationRequirement.unchanged_since_scan(e, Side.LEFT),
+                        MutationRequirement.unchanged_since_scan(e, Side.RIGHT),
+                        MutationRequirement.absent(l_tag), MutationRequirement.absent(r_tag),
+                        MutationRequirement.absent(dst.parent / l_tag.name),
+                        MutationRequirement.absent(src.parent / r_tag.name)),
                 execute=partial(self._file_ops.keep_both, src, dst, verify_hash=self._algo,
                                 tags=(self._tag_left, self._tag_right),
                                 follow_symlinks=self._deref),

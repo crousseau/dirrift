@@ -234,7 +234,7 @@ class DirNode:
 
 
 @dataclass(frozen=True)
-class Expected:
+class MutationRequirement:
     """State a mutation assumes; re-verified immediately before acting."""
     path:       Path
     size:       int | None   = None
@@ -242,7 +242,7 @@ class Expected:
     must_exist: bool         = True
 
     @classmethod
-    def of_side(cls, entry: FileEntry, side: Side) -> Expected:
+    def unchanged_since_scan(cls, entry: FileEntry, side: Side) -> MutationRequirement:
         """The state recorded for one side of *entry* at scan time."""
         path = entry.side_path(side)
         if path is None:
@@ -250,7 +250,7 @@ class Expected:
         return cls(path, entry.side_size(side), entry.side_mtime(side))
 
     @classmethod
-    def absent(cls, path: Path) -> Expected:
+    def absent(cls, path: Path) -> MutationRequirement:
         """Nothing must be at *path* — refuse rather than overwrite."""
         return cls(path, must_exist=False)
 
@@ -259,7 +259,7 @@ class Expected:
 class BatchTask:
     """One unit of work for _run_batch.  execute() does I/O; on_success() mutates the entry."""
     entry:       FileEntry
-    checks:      tuple[Expected, ...]
+    checks:      tuple[MutationRequirement, ...]
     execute:     Callable[[], None]
     on_success:  Callable[[], None]
     label:       str = ''

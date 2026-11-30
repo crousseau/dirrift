@@ -16,7 +16,7 @@ from dirrift import hashing
 from dirrift.exceptions import DirriftError
 from dirrift.file_ops import AliasError, FileOps
 from dirrift.hashing import CacheFormatError, HashCache, append_cache_csv
-from dirrift.model import Expected, FileEntry, FileKind, FileStatus, Side, SymlinkMode
+from dirrift.model import MutationRequirement, FileEntry, FileKind, FileStatus, Side, SymlinkMode
 from dirrift.scanner import scan_directory
 from dirrift.styling import Sty, sty
 from dirrift.summary import (delete_breakdown, overwrite_warning, selection_notes,
@@ -311,7 +311,7 @@ def test_preflight_accepts_unchanged_followed_symlink(tmp_path):
     sf = scan_directory(root, symlinks=SymlinkMode.SAFE)['link.txt']
     assert sf.kind is FileKind.REGULAR
     entry = FileEntry.from_scan('link.txt', FileStatus.IDENTICAL, sf, sf)
-    assert FileOps().preflight(Expected.of_side(entry, Side.LEFT)) is None
+    assert FileOps().preflight(MutationRequirement.unchanged_since_scan(entry, Side.LEFT)) is None
 
 
 @_bug('copy() follows a symlinked destination parent and writes outside the compared tree')

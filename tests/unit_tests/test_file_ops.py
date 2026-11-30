@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from dirrift.file_ops import FileOps
-from dirrift.model import Expected, FileEntry, FileStatus, Side, UNKNOWN_SIZE
+from dirrift.model import MutationRequirement, FileEntry, FileStatus, Side, UNKNOWN_SIZE
 
 
 @pytest.fixture
@@ -42,69 +42,69 @@ class TestDryRunProperty:
 class TestPreflight:
     def test_unconstrained_existing_file_ok(self, tmp_path, ops):
         f = _file(tmp_path / 'f.txt')
-        assert ops.preflight(Expected(f)) is None
+        assert ops.preflight(MutationRequirement(f)) is None
 
     def test_missing_required_file_reports_gone(self, tmp_path, ops):
-        err = ops.preflight(Expected(tmp_path / 'nope.txt'))
+        err = ops.preflight(MutationRequirement(tmp_path / 'nope.txt'))
         assert err and 'gone' in err
 
     def test_size_match_ok(self, tmp_path, ops):
         f = _file(tmp_path / 'f.txt', b'hello')
-        assert ops.preflight(Expected(f, size=5)) is None
+        assert ops.preflight(MutationRequirement(f, size=5)) is None
 
     def test_size_mismatch_reported(self, tmp_path, ops):
         f = _file(tmp_path / 'f.txt', b'hello')
-        err = ops.preflight(Expected(f, size=999))
+        err = ops.preflight(MutationRequirement(f, size=999))
         assert err and 'size changed' in err
 
     def test_unknown_size_sentinel_is_not_checked(self, tmp_path, ops):
         """A symlink row carries size == -1; that must not read as a mismatch."""
         f = _file(tmp_path / 'f.txt', b'hello')
-        assert ops.preflight(Expected(f, size=UNKNOWN_SIZE)) is None
+        assert ops.preflight(MutationRequirement(f, size=UNKNOWN_SIZE)) is None
 
     def test_mtime_match_ok(self, tmp_path, ops):
         f = _file(tmp_path / 'f.txt')
-        assert ops.preflight(Expected(f, mtime=f.stat().st_mtime)) is None
+        assert ops.preflight(MutationRequirement(f, mtime=f.stat().st_mtime)) is None
 
     def test_mtime_within_tolerance_ok(self, tmp_path, ops):
         f = _file(tmp_path / 'f.txt')
-        assert ops.preflight(Expected(f, mtime=f.stat().st_mtime + 0.005)) is None
+        assert ops.preflight(MutationRequirement(f, mtime=f.stat().st_mtime + 0.005)) is None
 
     def test_mtime_mismatch_reported(self, tmp_path, ops):
         f = _file(tmp_path / 'f.txt')
-        err = ops.preflight(Expected(f, mtime=0.0))
+        err = ops.preflight(MutationRequirement(f, mtime=0.0))
         assert err and 'mtime changed' in err
 
     def test_directory_refused(self, tmp_path, ops):
         d = tmp_path / 'adir'
         d.mkdir()
-        err = ops.preflight(Expected(d))
+        err = ops.preflight(MutationRequirement(d))
         assert err and 'is a directory' in err
 
     def test_unreadable_parent_reported(self, tmp_path, ops, monkeypatch):
         f = tmp_path / 'f.txt'
         monkeypatch.setattr(Path, 'lstat', lambda self: (_ for _ in ()).throw(PermissionError('denied')))
-        err = ops.preflight(Expected(f))
+        err = ops.preflight(MutationRequirement(f))
         assert err and 'unreadable' in err
 
     # ── absent() — the data-loss guard ────────────────────────────────────
     def test_absent_target_missing_is_ok(self, tmp_path, ops):
-        assert ops.preflight(Expected.absent(tmp_path / 'nope.txt')) is None
+        assert ops.preflight(MutationRequirement.absent(tmp_path / 'nope.txt')) is None
 
     def test_absent_target_present_is_refused(self, tmp_path, ops):
         f = _file(tmp_path / 'f.txt')
-        err = ops.preflight(Expected.absent(f))
+        err = ops.preflight(MutationRequirement.absent(f))
         assert err and 'destination appeared' in err
 
     def test_absent_target_dir_is_refused(self, tmp_path, ops):
         d = tmp_path / 'adir'
         d.mkdir()
-        assert ops.preflight(Expected.absent(d)) is not None
+        assert ops.preflight(MutationRequirement.absent(d)) is not None
 
     def test_preflight_works_in_dry_run(self, tmp_path, dry_ops):
         """Read-only, so it must not be gated by @_mutates."""
         f = _file(tmp_path / 'f.txt')
-        assert dry_ops.preflight(Expected(f)) is None
+        assert dry_ops.preflight(MutationRequirement(f)) is None
 
 
 class TestPreflightAll:
@@ -113,16 +113,16 @@ class TestPreflightAll:
 
     def test_all_good_returns_none(self, tmp_path, ops):
         a, b = _file(tmp_path / 'a.txt'), _file(tmp_path / 'b.txt')
-        assert ops.preflight_all((Expected(a), Expected(b))) is None
+        assert ops.preflight_all((MutationRequirement(a), MutationRequirement(b))) is None
 
     def test_first_failure_wins(self, tmp_path, ops):
         good = _file(tmp_path / 'good.txt')
-        err = ops.preflight_all((Expected(tmp_path / 'gone1.txt'), Expected(good)))
+        err = ops.preflight_all((MutationRequirement(tmp_path / 'gone1.txt'), MutationRequirement(good)))
         assert err and 'gone1.txt' in err
 
     def test_later_failure_detected(self, tmp_path, ops):
         good = _file(tmp_path / 'good.txt')
-        err = ops.preflight_all((Expected(good), Expected(tmp_path / 'gone2.txt')))
+        err = ops.preflight_all((MutationRequirement(good), MutationRequirement(tmp_path / 'gone2.txt')))
         assert err and 'gone2.txt' in err
 
 
@@ -134,14 +134,14 @@ class TestExpectedOfSide:
 
     @pytest.mark.parametrize('side, size, mtime', [(Side.LEFT, 10, 1000.0), (Side.RIGHT, 20, 2000.0)])
     def test_captures_recorded_state(self, tmp_path, side, size, mtime):
-        exp = Expected.of_side(self._entry(tmp_path), side)
+        exp = MutationRequirement.unchanged_since_scan(self._entry(tmp_path), side)
         assert (exp.size, exp.mtime, exp.must_exist) == (size, mtime, True)
 
     def test_missing_side_raises(self, tmp_path):
         e = FileEntry(rel_path='f.txt', status=FileStatus.RIGHT_ONLY,
                       right_path=tmp_path / 'r' / 'f.txt', right_size=1, right_mtime=1.0)
         with pytest.raises(ValueError, match='LEFT'):
-            Expected.of_side(e, Side.LEFT)
+            MutationRequirement.unchanged_since_scan(e, Side.LEFT)
 
 
 # ── delete ────────────────────────────────────────────────────────────────────
@@ -473,4 +473,4 @@ class TestMutatesDecorator:
             getattr(dry_ops, method)(*args(tmp_path), **kwargs)
 
     def test_preflight_is_not_gated(self, tmp_path, dry_ops):
-        assert dry_ops.preflight(Expected(_file(tmp_path / 'f.txt'))) is None
+        assert dry_ops.preflight(MutationRequirement(_file(tmp_path / 'f.txt'))) is None

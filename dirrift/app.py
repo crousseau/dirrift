@@ -501,7 +501,14 @@ class DirRift(App):
         self._hide_scan_overlay()
 
         self._rebuild_table()
-        cache_written = self._session.flush_cache()
+        try:
+            cache_written = self._session.flush_cache()
+        except (OSError, UnicodeError) as exc:  # avoid simple app crash on cache write failure
+            dbg('cache write failed:\n' + traceback.format_exc())
+            cache_written = 0
+            self.push_screen(ConfirmScreen('Cache not written',
+                                           detail=f'{exc}\nThe comparison is complete; only the cache update was lost.',
+                                           action='OK', show_cancel=False))
         self._show_summary(cache_written)
 
     def _show_summary(self, cache_written: int = 0) -> None:

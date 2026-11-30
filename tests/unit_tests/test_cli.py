@@ -9,6 +9,7 @@ usage error caught before any work started.
 from __future__ import annotations
 
 import csv
+import os
 import io
 import json
 import sys
@@ -636,3 +637,32 @@ class TestInteractiveDispatch:
         session = cls.call_args.kwargs['session']
         assert session.cfg.algo == 'sha1'
         assert session.cfg.dry_run is True
+
+
+class TestReportNonUtf8Names:
+    """A latin-1 file name used to kill --report halfway on a UTF-8 terminal, with exit code 1."""
+
+    BAD = os.fsdecode(b'caf\xe9.txt')          # how Python sees the bytes b'caf\xe9.txt'
+
+    def _strict_utf8_stream(self) -> tuple[io.BytesIO, io.TextIOWrapper]:
+        raw = io.BytesIO()
+        return raw, io.TextIOWrapper(raw, encoding='utf-8', errors='strict', newline='')
+
+    @pytest.mark.parametrize('fmt', ['tsv', 'csv'])
+    def test_tabular_output_carries_the_original_bytes(self, fmt):
+        raw, stream = self._strict_utf8_stream()
+        report([_entry(self.BAD, FileStatus.IDENTICAL)], fmt=fmt, file=stream)
+        stream.flush()
+        assert b'caf\xe9.txt' in raw.getvalue()
+
+    def test_json_output_stays_valid_and_round_trips(self):
+        raw, stream = self._strict_utf8_stream()
+        report([_entry(self.BAD, FileStatus.IDENTICAL)], fmt='json', file=stream)
+        stream.flush()
+        path = json.loads(raw.getvalue().decode('utf-8'))[0]['path']
+        assert os.fsencode(path) == b'caf\xe9.txt'
+
+    def test_json_keeps_ordinary_non_ascii_readable(self):
+        out = io.StringIO()
+        report([_entry('café.txt', FileStatus.IDENTICAL)], fmt='json', file=out)
+        assert 'café.txt' in out.getvalue()

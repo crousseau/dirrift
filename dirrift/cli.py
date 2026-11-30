@@ -97,25 +97,44 @@ def _record(e: FileEntry) -> dict:
             'note': e.error or ''}
 
 
+def _spell_out_invalid_bytes(text: str) -> str:
+    """Write every byte that was not valid UTF-8 as a visible ``\\udcXX`` escape.
+
+    Python keeps such a byte as a placeholder character (0xE9 becomes U+DCE9).
+    The placeholder cannot be written to a UTF-8 stream, but its escaped
+    spelling is plain ASCII, and is also how JSON writes that character.
+    """
+    return text.encode('utf-8', errors='backslashreplace').decode('utf-8')
+
+
 def report(entries: list[FileEntry], fmt='tsv', file=None) -> None:
     """Non-interactive output — one line per file, parseable.
 
     *file* is resolved at call time: binding ``sys.stdout`` as a default would
     capture whatever stream existed at import.
+
+    A file name that is not valid UTF-8 reaches Python as a ``str`` with lone
+    surrogates, and a UTF-8 terminal's ``stdout`` refuses to encode it: the
+    report died halfway with exit code 1, which reads as "differences found".
+    TSV/CSV now write such a name as its original bytes, as ``ls`` would; JSON
+    writes them as ``\\udcXX`` escapes, which stay valid JSON and decode back to
+    the same ``str`` (``os.fsencode`` then gives the original bytes).
     """
     file = file if file is not None else sys.stdout
 
     if fmt == 'json':
         import json
-        json.dump([_record(e) for e in entries], file, ensure_ascii=False, indent=None)
-        file.write('\n'); return
-    else:  # csv / tsv
-        delimiter = '\t' if fmt == 'tsv' else ','
-        w = csv.writer(file, delimiter=delimiter, lineterminator='\n', quoting=csv.QUOTE_MINIMAL)
-        w.writerow(_FIELDS)
-        for e in entries:
-            w.writerow([e.status.value, e.rel_path, _num(e.left_size), _num(e.right_size),
-                        _mtime(e.left_mtime), _mtime(e.right_mtime), e.error or ''])
+        text = json.dumps([_record(e) for e in entries], ensure_ascii=False, indent=None)
+        file.write(_spell_out_invalid_bytes(text) + '\n')
+        return
+    if hasattr(file, 'reconfigure'):                     # a real text stream, not a StringIO
+        file.reconfigure(errors='surrogateescape')
+    delimiter = '\t' if fmt == 'tsv' else ','
+    w = csv.writer(file, delimiter=delimiter, lineterminator='\n', quoting=csv.QUOTE_MINIMAL)
+    w.writerow(_FIELDS)
+    for e in entries:
+        w.writerow([e.status.value, e.rel_path, _num(e.left_size), _num(e.right_size),
+                    _mtime(e.left_mtime), _mtime(e.right_mtime), e.error or ''])
 
 
 class _PrependExclamationNegation(argparse.Action):

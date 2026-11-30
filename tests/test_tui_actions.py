@@ -62,3 +62,174 @@ async def test_a_failing_cache_write_is_reported_and_the_comparison_survives(tmp
         await pilot.press('enter')                             # OK
         await pilot.press('q')
     assert app.return_code == 1
+
+
+async def _confirm(pilot) -> None:
+    """Press the dialog's action button (focus starts on Cancel, by design)."""
+    await pilot.click('#confirm')
+    await pilot.pause()
+
+
+async def _move_to(app: DirRift, pilot, rel_path: str) -> None:
+    for i, item in enumerate(app._visible):
+        if item.rel_path == rel_path:
+            app.query_one('DataTable').move_cursor(row=i)
+            await pilot.pause()
+            return
+    raise AssertionError(f'{rel_path} not visible')
+
+
+async def test_deleting_an_identical_file_from_left_keeps_the_right_copy(tmp_path):
+    left = _tree(tmp_path / 'l', f='same')
+    right = _tree(tmp_path / 'r', f='same')
+    app = _app(str(left), str(right), '-i')
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'f')
+        await pilot.press('d')
+        assert isinstance(app.screen, ConfirmScreen)
+        await _confirm(pilot)
+        await _wait_until_idle(app, pilot)
+        await pilot.press('q')
+    assert not (left / 'f').exists()
+    assert (right / 'f').read_text() == 'same'
+
+
+async def test_enter_on_the_delete_dialog_cancels(tmp_path):
+    left = _tree(tmp_path / 'l', f='same')
+    right = _tree(tmp_path / 'r', f='same')
+    app = _app(str(left), str(right), '-i')
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await pilot.press('d')
+        await pilot.press('enter')
+        await pilot.pause()
+        await pilot.press('q')
+    assert (left / 'f').exists() and (right / 'f').exists()
+
+
+async def test_typing_d_in_the_filter_box_does_not_start_a_delete(tmp_path):
+    left = _tree(tmp_path / 'l', f='same', dd='x')
+    right = _tree(tmp_path / 'r', f='same')
+    app = _app(str(left), str(right), '-i')
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await pilot.press('f')                     # filter modal
+        for key in 'dD':
+            await pilot.press(key)
+        assert not isinstance(app.screen, ConfirmScreen)
+        await pilot.press('escape')
+        await pilot.press('q')
+    assert (left / 'f').exists() and (left / 'dd').exists()
+
+
+async def test_keys_pressed_on_an_open_dialog_do_not_stack_a_second_action(tmp_path):
+    left = _tree(tmp_path / 'l', f='same')
+    right = _tree(tmp_path / 'r', f='same')
+    app = _app(str(left), str(right), '-i')
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await pilot.press('d')
+        depth = len(app.screen_stack)
+        await pilot.press('D')                     # would be "delete from RIGHT"
+        await pilot.press('r')                     # would be a rescan
+        assert len(app.screen_stack) == depth
+        await pilot.press('escape')
+        await pilot.press('q')
+    assert (left / 'f').exists() and (right / 'f').exists()
+
+
+async def test_a_directory_in_tree_mode_includes_hidden_identical_files_and_says_so(tmp_path):
+    left = _tree(tmp_path / 'l', d__same='same', d__diff='aaaa')
+    right = _tree(tmp_path / 'r', d__same='same', d__diff='bbbb')
+    app = _app(str(left), str(right))              # identical rows hidden
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await pilot.press('t')
+        await _move_to(app, pilot, 'd')            # the DirNode
+        await pilot.press('d')
+        dialog = app.screen
+        assert isinstance(dialog, ConfirmScreen)
+        assert len(dialog._paths) == 2
+        assert 'not shown' in dialog._detail
+        await pilot.press('escape')
+        await pilot.press('q')
+
+
+async def test_copy_to_the_missing_side(tmp_path):
+    left = _tree(tmp_path / 'l', sub__new='payload')
+    right = _tree(tmp_path / 'r')
+    app = _app(str(left), str(right))
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'sub/new')
+        await pilot.press('c')
+        await _confirm(pilot)
+        await _wait_until_idle(app, pilot)
+        await pilot.press('q')
+    assert (right / 'sub' / 'new').read_text() == 'payload'
+
+
+async def test_keep_left_overwrites_right(tmp_path):
+    left = _tree(tmp_path / 'l', f='left')
+    right = _tree(tmp_path / 'r', f='rght')
+    app = _app(str(left), str(right))
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'f')
+        await pilot.press('greater_than_sign')
+        await _confirm(pilot)
+        await _wait_until_idle(app, pilot)
+        await pilot.press('q')
+    assert (right / 'f').read_text() == 'left' and (left / 'f').read_text() == 'left'
+
+
+async def test_keep_both_parks_both_versions_on_both_sides(tmp_path):
+    left, right = _tree(tmp_path / 'l'), _tree(tmp_path / 'r')
+    (left / 'f.txt').write_text('left')
+    (right / 'f.txt').write_text('rght')
+    app = _app(str(left), str(right))
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'f.txt')
+        await pilot.press('b')
+        await _confirm(pilot)
+        await _wait_until_idle(app, pilot)
+        await pilot.press('q')
+    for side in (left, right):
+        assert (side / 'f.LEFT.txt').read_text() == 'left'
+        assert (side / 'f.RIGHT.txt').read_text() == 'rght'
+        assert not (side / 'f.txt').exists()
+
+
+async def test_a_delete_through_two_paths_to_one_directory_is_refused(tmp_path):
+    """--symlinks always: left/sub is right/sub.  The identical "copies" are one file."""
+    left = _tree(tmp_path / 'l')
+    right = _tree(tmp_path / 'r', sub__f='only copy')
+    (left / 'sub').symlink_to(right / 'sub', target_is_directory=True)
+    app = _app(str(left), str(right), '-i', '--symlinks', 'always')
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'sub/f')
+        await pilot.press('d')
+        await _confirm(pilot)
+        await _wait_until_idle(app, pilot)
+        await pilot.press('q')
+    assert (right / 'sub' / 'f').read_text() == 'only copy'
+
+
+async def test_deleting_the_file_a_followed_symlink_points_to_is_refused(tmp_path):
+    """--symlinks always: left/f is a link to right/f.  Deleting right/f leaves nothing."""
+    left = _tree(tmp_path / 'l')
+    right = _tree(tmp_path / 'r', f='only copy')
+    (left / 'f').symlink_to(right / 'f')
+    app = _app(str(left), str(right), '-i', '--symlinks', 'always')
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'f')
+        await pilot.press('D')
+        if isinstance(app.screen, ConfirmScreen):
+            await _confirm(pilot)
+            await _wait_until_idle(app, pilot)
+        await pilot.press('q')
+    assert (right / 'f').read_text() == 'only copy'

@@ -34,7 +34,7 @@ def test_compare_agrees_with_fixture(demo_trees):
     dt = demo_trees
     left  = scan_directory(dt.left)
     right = scan_directory(dt.right)
-    entries = compare_directories(left, right, algo='xxh64', workers=4)
+    entries = compare_directories(left, right, algo='md5', workers=4)   # md5: no [fast] extra needed
     c = Counter(e.status for e in entries)
 
     assert c[FileStatus.LEFT_ONLY]  == dt.n_left_only

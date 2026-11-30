@@ -157,6 +157,7 @@ class DirRift(App):
         # ── run control (main thread only) ───────────────────────────────
         self._busy        = False             # a scan or batch is in flight
         self._scan_done   = False             # a comparison has completed → exit code is meaningful
+        self._quit_warned = False             # q pressed once during a batch; the next q abandons it
         self._cancel      = threading.Event()
         self._cancel_lock = threading.Lock()
 
@@ -935,9 +936,12 @@ class DirRift(App):
         self._new_cancel_token()
         if self._busy and self._scan_done:
             # A batch is mid-flight: files are being written right now.
+            if self._quit_warned:
+                self.exit(return_code=2)  # abandoned mid-batch: the comparison no longer matches the disk
+                return
+            self._quit_warned = True
             self._set_summary(styled('operation in progress — press q again to abandon',
                                      Sty.WARN))
-            self._scan_done = False       # second press falls through to code 2
             return
         if not self._scan_done:
             self.exit(return_code=2)      # never claim "identical" for an abandoned scan
@@ -1008,6 +1012,7 @@ class DirRift(App):
 
     def _on_batch_failed(self, msg: str) -> None:
         self._busy = False
+        self._quit_warned = False
         self._hide_scan_overlay()
         self._set_summary(fmt('✗ batch failed: {}', msg, role=Sty.ERR))
 
@@ -1046,6 +1051,7 @@ class DirRift(App):
                     errors.append(error)
 
         self._busy = False
+        self._quit_warned = False         # the batch the warning was about is over
 
         # prune rows (files) where both sides are now gone
         self._drop_vanished_entries()

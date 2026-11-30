@@ -7,6 +7,7 @@ used where the test is about what actually happens on disk.
 """
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -269,3 +270,55 @@ async def test_copy_to_the_missing_side_does_not_write_through_a_symlinked_direc
         await pilot.press('enter')                 # dismiss the failure report
         await pilot.press('q')
     assert list(outside.iterdir()) == []
+
+
+COPY_HOLD_TIMEOUT_S = 5
+
+
+def _hold_copies(app: DirRift, monkeypatch) -> threading.Event:
+    """Make every copy wait until the returned event is set, so a test can act mid-batch."""
+    copy_may_finish = threading.Event()
+    real_copy = app._file_ops.copy
+
+    def _held_copy(*args, **kwargs):
+        copy_may_finish.wait(timeout=COPY_HOLD_TIMEOUT_S)
+        return real_copy(*args, **kwargs)
+
+    monkeypatch.setattr(app._file_ops, 'copy', _held_copy)
+    return copy_may_finish
+
+
+async def test_q_during_a_batch_does_not_spoil_the_exit_code_once_the_batch_is_over(tmp_path, monkeypatch):
+    """The first q only warns.  It used to leave the app thinking no comparison had completed: exit 2."""
+    left = _tree(tmp_path / 'l', new='payload')
+    right = _tree(tmp_path / 'r')
+    app = _app(str(left), str(right))
+    copy_may_finish = _hold_copies(app, monkeypatch)
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'new')
+        await pilot.press('c')
+        await _confirm(pilot)
+        assert app._busy
+        await pilot.press('q')                     # warns, does not quit
+        assert app.return_code is None
+        copy_may_finish.set()
+        await _wait_until_idle(app, pilot)
+        await pilot.press('q')
+    assert app.return_code == 0                    # the trees are now identical
+
+
+async def test_a_second_q_during_a_batch_abandons_it_with_exit_code_2(tmp_path, monkeypatch):
+    left = _tree(tmp_path / 'l', new='payload')
+    right = _tree(tmp_path / 'r')
+    app = _app(str(left), str(right))
+    copy_may_finish = _hold_copies(app, monkeypatch)
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'new')
+        await pilot.press('c')
+        await _confirm(pilot)
+        await pilot.press('q')
+        await pilot.press('q')
+        copy_may_finish.set()                      # let the worker thread end
+    assert app.return_code == 2

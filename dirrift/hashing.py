@@ -265,20 +265,45 @@ def make_hasher(algo: str):
     return hashlib.new(algo)
 
 
+def _utf8_encodable(row: Sequence[object]) -> bool:
+    """False when a field cannot be written to a UTF-8 file.
+
+    A filename that is not valid UTF-8 (a latin-1 name from an old Samba or
+    Windows share) reaches Python as a ``str`` holding lone surrogates;
+    encoding it raises ``UnicodeEncodeError``.
+    """
+    try:
+        for value in row:
+            str(value).encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _dump_rows(fh, columns: Sequence[str], rows: Iterable[Sequence[object]],
                sep: str, *, header: bool) -> int:
     """Write *rows* to an open handle with dirrift's quoting policy.  Returns count.
 
     Quoting is not optional: paths legally contain the separator, quotes and
     newlines, and a shared cache is corrupted for every reader if one row splits.
+
+    Rows whose path is not valid UTF-8 are skipped, not written: one such name
+    used to abort the whole write after hours of hashing.  A skipped file has no
+    cached digest and is simply hashed again on the next run.
     """
     writer = csv.writer(fh, delimiter=sep, lineterminator='\n', quoting=csv.QUOTE_MINIMAL)
     if header:
         writer.writerow(columns)
-    n = 0
+    n = n_skipped = 0
     for row in rows:
+        if not _utf8_encodable(row):
+            n_skipped += 1
+            dbg(f'cache: not written (name is not valid UTF-8): {row!r}')
+            continue
         writer.writerow(row)
         n += 1
+    if n_skipped:
+        dbg(f'cache: {n_skipped:,} row(s) skipped, names not valid UTF-8')
     fh.flush()
     os.fsync(fh.fileno())
     return n

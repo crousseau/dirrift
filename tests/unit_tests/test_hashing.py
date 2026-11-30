@@ -3,6 +3,7 @@
 """Unit tests for dirrift.hashing."""
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 import csv
@@ -1047,3 +1048,43 @@ def test_ragged_repairer_merges_overflow_into_final_path_column():
     assert hashes == ['deadbeef']
     assert sizes == ['1']
     assert mtimes == [None]
+
+
+# ── names that are not valid UTF-8 ───────────────────────────────────────────
+
+def _latin1_named_file(directory: Path, content: bytes = b'same') -> Path:
+    """A file whose name is latin-1 bytes, as an old Samba or Windows share leaves them."""
+    directory.mkdir(parents=True, exist_ok=True)
+    raw = os.path.join(os.fsencode(directory), b'caf\xe9.txt')
+    with open(raw, 'wb') as fh:
+        fh.write(content)
+    return Path(os.fsdecode(raw))
+
+
+class TestNonUtf8Names:
+    def test_full_write_skips_the_row_and_keeps_the_others(self, tmp_path):
+        out = tmp_path / 'c.csv'
+        bad = os.fsdecode(b'/data/caf\xe9.txt')
+        n = write_cache_csv(out, cache_columns('md5'), [(bad, 'a' * 32, 1, 1), ('/data/ok.txt', 'b' * 32, 1, 1)], ';')
+        assert n == 1
+        assert out.read_text(encoding='utf-8').splitlines()[1:] == [f'/data/ok.txt;{"b" * 32};1;1']
+
+    def test_append_skips_the_row_and_keeps_the_others(self, tmp_path):
+        p = write_csv(tmp_path / 'c.csv', cache_columns('md5'), [])
+        cache = HashCache(p, writable=True)
+        cache.record(Path(os.fsdecode(b'/data/caf\xe9.txt')), 'a' * 32, 1, 1_700_000_000_000_000_000)
+        cache.record(Path('/data/ok.txt'), 'b' * 32, 1, 1_700_000_000_000_000_000)
+        assert cache.save_updates(p) == 1
+        assert HashCache(p).get(Path('/data/ok.txt'), 1, 1_700_000_000_000_000_000) == 'b' * 32
+
+    def test_make_cache_survives_a_latin1_name(self, tmp_path, capsys):
+        """One such name used to abort --make-cache after hashing everything, writing nothing."""
+        from dirrift.scanner import generate_cache
+        src = tmp_path / 'src'
+        _latin1_named_file(src)
+        (src / 'ok.txt').write_bytes(b'fine')
+        out = tmp_path / 'cache.csv'
+        generate_cache([src], out, 'md5', 2, 1 << 20, ';', False)
+        rows = out.read_text(encoding='utf-8').splitlines()
+        assert len(rows) == 2 and rows[1].startswith(str(src / 'ok.txt'))
+        assert 'not valid UTF-8' in capsys.readouterr().err

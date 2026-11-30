@@ -397,6 +397,6 @@ def generate_cache(dirs: list[Path], output: Path, algo: str, workers: int,
 
     n = write_cache_csv(output, cache_columns(algo), results, sep)
     n_failed = total - n
-    failed_detail = f'({n_failed:,} unreadable, omitted)' if n_failed else ''
+    failed_detail = f'({n_failed:,} unreadable or not valid UTF-8, omitted)' if n_failed else ''
     print(f'Wrote {n:,} entries → {output}    {failed_detail}', file=sys.stderr)
 

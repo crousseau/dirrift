@@ -1227,14 +1227,28 @@ class DirRift(App):
                          callback=lambda ok: ok and self._do_copy(copyable))
 
     def _do_copy(self, items: list[tuple[FileEntry, Path, Path, Side]]) -> None:
-        tasks = [BatchTask(
-            entry=e, checks=(MutationRequirement.unchanged_since_scan(e, src_side), MutationRequirement.absent(dst)),
-            execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo,
-                            follow_symlinks=self._deref),  # FIXME: missing method
-            on_success=partial(self._copy_on_success, e, dst, src_side),
-            label=src.name,
-        ) for e, src, dst, src_side in items]
+        tasks = []
+        for e, src, dst, src_side in items:
+            dst_side = src_side.other
+            tasks.append(BatchTask(
+                entry=e,
+                checks=(MutationRequirement.unchanged_since_scan(e, src_side), MutationRequirement.absent(dst)),
+                execute=partial(self._file_ops.copy, src, dst, verify_hash=self._algo,
+                                follow_symlinks=self._deref, confine_to=self._confinement_root(dst_side)),
+                on_success=partial(self._copy_on_success, e, dst, src_side),
+                label=src.name,
+            ))
         self._start_batch(tasks, 'Copying', 'copied')
+
+    def _confinement_root(self, side: Side) -> Path | None:
+        """Root a copy into *side* must stay inside, or None when links are part of the tree.
+
+        Under ``--symlinks safe`` / ``always`` a followed directory link was walked
+        and its files are entries of the tree: writing through it is expected.
+        """
+        if self._deref:
+            return None
+        return self.left_dir if side is Side.LEFT else self.right_dir
 
     # Display diffs
 

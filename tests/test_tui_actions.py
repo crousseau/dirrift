@@ -233,3 +233,21 @@ async def test_deleting_the_file_a_followed_symlink_points_to_is_refused(tmp_pat
             await _wait_until_idle(app, pilot)
         await pilot.press('q')
     assert (right / 'f').read_text() == 'only copy'
+
+
+async def test_copy_to_the_missing_side_does_not_write_through_a_symlinked_directory(tmp_path):
+    """--symlinks never: right/data is a link, not part of the tree; its target must stay untouched."""
+    left = _tree(tmp_path / 'l', data__f='payload')
+    right = _tree(tmp_path / 'r')
+    outside = _tree(tmp_path / 'elsewhere')
+    (right / 'data').symlink_to(outside, target_is_directory=True)
+    app = _app(str(left), str(right))
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await _move_to(app, pilot, 'data/f')
+        await pilot.press('c')
+        await _confirm(pilot)
+        await _wait_until_idle(app, pilot)
+        await pilot.press('enter')                 # dismiss the failure report
+        await pilot.press('q')
+    assert list(outside.iterdir()) == []

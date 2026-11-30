@@ -76,6 +76,19 @@ def _fsync_dir(path: Path) -> None:
         dbg(f'fsync({path}) failed: {exc}')
 
 
+def _refuse_symlinked_parents(dst: Path, root: Path) -> None:
+    """Raise unless every existing directory between *root* and *dst* is a real directory."""
+    try:
+        rel = dst.parent.relative_to(root)
+    except ValueError:
+        raise OSError(f'{dst} is outside {root} — not copied') from None
+    here = root
+    for part in rel.parts:
+        here = here / part
+        if here.is_symlink():
+            raise OSError(f'{here.relative_to(root)} is a symlink — not writing through it: {dst.name}')
+
+
 def _rename_if_destination_free(tmp: Path, dst: Path) -> None:
     """Rename *tmp* to *dst*, but refuse if *dst* already exists.
 
@@ -212,7 +225,7 @@ class FileOps:
 
     @_mutates
     def copy(self, src: Path, dst: Path, verify_hash: str | None = None, *, follow_symlinks: bool = True,
-             replacing: MutationRequirement | None = None) -> None:
+             replacing: MutationRequirement | None = None, confine_to: Path | None = None) -> None:
         """Copy *src* → *dst* atomically via a temp file, with optional hash verify.
 
         When *follow_symlinks* is False a symlink is reproduced as a symlink:
@@ -227,9 +240,15 @@ class FileOps:
         *dst* is re-checked against it immediately before the replace, so a
         version modified during the copy is not silently destroyed.
 
+        *confine_to* is the root *dst* must stay inside.  With ``--symlinks
+        never`` a symlinked directory is not part of the compared tree, yet
+        ``mkdir``/``copy2`` would write through it into wherever it points.
+
         .. WARNING::
             DISK MUTATION.
         """
+        if confine_to is not None:
+            _refuse_symlinked_parents(dst, confine_to)
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + '.dirrift_tmp')   # (WARNING: with_suffix fails on dotfiles)
         # A leftover from a killed run may be a *symlink*; copy2 would write

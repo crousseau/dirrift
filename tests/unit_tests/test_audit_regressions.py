@@ -328,7 +328,6 @@ def test_preflight_accepts_unchanged_followed_symlink(tmp_path):
     assert FileOps().preflight(MutationRequirement.unchanged_since_scan(entry, Side.LEFT)) is None
 
 
-@_bug('copy() follows a symlinked destination parent and writes outside the compared tree')
 def test_copy_refuses_destination_outside_tree(tmp_path):
     left, right, outside = tmp_path / 'L', tmp_path / 'R', tmp_path / 'elsewhere'
     (left / 'data').mkdir(parents=True)
@@ -336,8 +335,15 @@ def test_copy_refuses_destination_outside_tree(tmp_path):
     outside.mkdir()
     (left / 'data' / 'f.txt').write_text('payload')
     os.symlink(outside, right / 'data')
-    try:
-        FileOps().copy(left / 'data' / 'f.txt', right / 'data' / 'f.txt')
-    except OSError:
-        pass
+    with pytest.raises(OSError, match='symlink'):
+        FileOps().copy(left / 'data' / 'f.txt', right / 'data' / 'f.txt', confine_to=right)
     assert not (outside / 'f.txt').exists()
+
+
+def test_copy_into_real_subdirectories_is_still_allowed(tmp_path):
+    right = tmp_path / 'R'
+    (right / 'a').mkdir(parents=True)
+    src = tmp_path / 'src.txt'
+    src.write_text('payload')
+    FileOps().copy(src, right / 'a' / 'b' / 'f.txt', confine_to=right)
+    assert (right / 'a' / 'b' / 'f.txt').read_text() == 'payload'

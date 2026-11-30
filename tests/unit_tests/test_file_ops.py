@@ -524,3 +524,34 @@ class TestMutatesDecorator:
 
     def test_preflight_is_not_gated(self, tmp_path, dry_ops):
         assert dry_ops.preflight(MutationRequirement(_file(tmp_path / 'f.txt'))) is None
+
+
+class TestCopyWithoutLinkat:
+    """Platforms whose os.link cannot leave a symlink unfollowed (macOS without linkat)."""
+
+    @pytest.fixture
+    def no_linkat(self, monkeypatch):
+        """os.link as on such a platform: it follows symlinks, and refuses follow_symlinks=False."""
+        real_link = os.link
+
+        def _link_without_linkat(src, dst, *, follow_symlinks=True):
+            if not follow_symlinks:
+                raise NotImplementedError('link: follow_symlinks unavailable on this platform')
+            return real_link(os.path.realpath(src), dst)
+
+        monkeypatch.setattr('dirrift.file_ops.os.link', _link_without_linkat)
+        monkeypatch.setattr('dirrift.file_ops.os.supports_follow_symlinks', frozenset())
+
+    def test_a_regular_file_is_still_copied(self, tmp_path, ops, no_linkat):
+        src, dst = _file(tmp_path / 'src.txt', b'payload'), tmp_path / 'dst.txt'
+        ops.copy(src, dst)
+        assert dst.read_bytes() == b'payload'
+
+    def test_a_symlink_is_reproduced_not_its_target_hard_linked(self, tmp_path, ops, no_linkat):
+        target = _file(tmp_path / 'target.txt', b'payload')
+        src = tmp_path / 'src_link'
+        src.symlink_to(target)
+        dst = tmp_path / 'dst_link'
+        ops.copy(src, dst, follow_symlinks=False)
+        assert dst.is_symlink() and os.readlink(dst) == str(target)
+        assert target.stat().st_nlink == 1                # the target gained no hard link

@@ -100,7 +100,15 @@ def _rename_if_destination_free(tmp: Path, dst: Path) -> None:
     microseconds instead of the length of the copy.
     """
     try:
-        os.link(tmp, dst, follow_symlinks=False)     # link a reproduced symlink, not its target
+        if not tmp.is_symlink():
+            os.link(tmp, dst)
+        elif os.link in os.supports_follow_symlinks:
+            os.link(tmp, dst, follow_symlinks=False)     # link the reproduced symlink itself
+        else:
+            # Plain link() follows a symlink on macOS (it would hard-link the target),
+            # and asking for follow_symlinks=False where linkat() is missing raises
+            # NotImplementedError: use the fallback below.
+            raise OSError('linkat() unavailable for a symlink')
     except FileExistsError:
         raise OSError(f'destination appeared during the copy — not overwritten: {dst.name}') from None
     except OSError as exc:

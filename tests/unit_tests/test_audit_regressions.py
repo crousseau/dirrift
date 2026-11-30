@@ -19,7 +19,8 @@ from dirrift.hashing import CacheFormatError, HashCache, append_cache_csv
 from dirrift.model import Expected, FileEntry, FileKind, FileStatus, Side, SymlinkMode
 from dirrift.scanner import scan_directory
 from dirrift.styling import Sty, sty
-from dirrift.summary import delete_breakdown, similarity_bar, subset_relation
+from dirrift.summary import (delete_breakdown, overwrite_warning, selection_notes,
+                             similarity_bar, subset_relation)
 from dirrift.utils import same_object
 
 MD5_OF_HELLO = '5d41402abc4b2a76b9719d911017c592'
@@ -157,12 +158,25 @@ class TestDeleteBreakdown:
         lines = delete_breakdown([_entry('x', FileStatus.RIGHT_ONLY)], Side.RIGHT)
         assert lines == ['⚠ 1 exist ONLY on RIGHT — no other copy, they will be gone']
 
-    def test_hidden_rows_are_reported(self):
-        lines = delete_breakdown([_entry('a', FileStatus.IDENTICAL)], Side.LEFT, n_hidden=1)
-        assert any('not shown' in line for line in lines)
-
     def test_zero_counts_are_omitted(self):
         assert delete_breakdown([], Side.LEFT) == []
+
+
+class TestSelectionNotes:
+    """Shared by every confirm dialog — one wording, one place."""
+
+    def test_hidden_rows_are_reported(self):
+        assert selection_notes(n_hidden=1) == [
+            '1 of these are not shown right now (hidden ≡, filtered or collapsed)']
+
+    def test_refused_rows_are_reported(self):
+        assert selection_notes(n_refused=1_234) == ['1,234 non-regular file(s) will be skipped']
+
+    def test_nothing_to_say(self):
+        assert selection_notes() == []
+
+    def test_overwrite_names_the_losing_side(self):
+        assert 'RIGHT version' in overwrite_warning(Side.RIGHT)[0]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -188,6 +202,31 @@ class TestSummaryClaims:
     def test_one_error_in_a_million_is_still_visible(self):
         bar = similarity_bar(Counter({FileStatus.IDENTICAL: 999_999, FileStatus.ERROR: 1}), 1_000_000)
         assert f'[{sty(Sty.ST_ERROR)}]█' in bar
+
+    def test_no_phantom_identical_cell(self):
+        """Rounding leftovers used to be painted ░ even with zero identical files."""
+        bar = similarity_bar(Counter({FileStatus.DIFFERENT: 7, FileStatus.LEFT_ONLY: 1,
+                                      FileStatus.RIGHT_ONLY: 1}), 9)
+        assert '░' not in bar
+
+    def test_bar_never_exceeds_its_width(self):
+        """Four statuses each rounding .5 up used to give a 32-cell bar."""
+        from dirrift.model import BAR_WIDTH
+        bar = similarity_bar(Counter({s: 1 for s in FileStatus if s is not FileStatus.IDENTICAL}), 4)
+        assert sum(bar.count(ch) for ch in '█░') == BAR_WIDTH
+
+    def test_percentage_never_rounds_up_to_100(self):
+        bar = similarity_bar(Counter({FileStatus.IDENTICAL: 999_999, FileStatus.ERROR: 1}), 1_000_000)
+        assert bar.endswith(' 99%≡')
+
+    @pytest.mark.parametrize('counts', [
+        [0, 0, 0, 0, 5], [1, 0, 0, 0, 10**7], [1, 1, 1, 1, 0], [7, 0, 1, 1, 0], [3, 5, 8, 13, 21],
+    ])
+    def test_allocation_invariants(self, counts):
+        from dirrift.summary import bar_widths
+        w = bar_widths(counts, 30)
+        assert sum(w) == 30
+        assert all((c == 0) == (x == 0) for c, x in zip(counts, w))
 
     def test_every_status_has_a_bar_slot(self):
         """Anything left out of BAR_ORDER would be painted as identical."""

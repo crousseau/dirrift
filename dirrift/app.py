@@ -91,6 +91,18 @@ ABORTED = '\x00aborted'  # Sentinel for tasks never attempted because the batch 
 _ACTIONABLE_KINDS = frozenset({FileKind.REGULAR, FileKind.SYMLINK})
 
 
+class FileTable(DataTable):
+    """The file table.  In tree mode, ← / → fold and unfold directories.
+
+    DataTable binds ← / → itself (horizontal scrolling), and the focused widget's
+    bindings win over the app's: bound on the app, the two keys never arrived.
+    """
+    BINDINGS = [
+        Binding('left',  'app.collapse_node', 'Collapse', show=False),
+        Binding('right', 'app.expand_node',   'Expand',   show=False),
+    ]
+
+
 class DirRift(App):
     """Textual app for parallel folder comparison with optional deletion.
 
@@ -135,8 +147,6 @@ class DirRift(App):
         Binding('space',             'toggle_mark',         'Mark',     show=False),
         Binding('u',                 'unmark_all',          'Unmark',   show=False),
         Binding('t',                 'toggle_view',         'Tree/list'),
-        Binding('left',              'collapse_node',       'Collapse', show=False),
-        Binding('right',             'expand_node',         'Expand',   show=False),
         Binding('E',                 'expand_all',          'Expand all', show=False),
         Binding('C',                 'collapse_all',        'Collapse all', show=False),
         Binding('question_mark',     'help',                '?'),
@@ -238,7 +248,7 @@ class DirRift(App):
             yield Static('', id='info_bar_paths')
             yield Static('', id='info_bar_meta')
         yield ScanOverlay(id='scan_overlay')
-        yield DataTable(id='table', cursor_type='row', zebra_stripes=True)
+        yield FileTable(id='table', cursor_type='row', zebra_stripes=True)
         yield Static('Initialising…', id='summary_bar')
         yield Footer()
 
@@ -818,7 +828,10 @@ class DirRift(App):
         self._rebuild_table()
 
     def action_expand_node(self) -> None:
-        """Expand current dir node."""
+        """Expand current dir node.  In list mode, scroll right as the table would."""
+        if self._view_mode is not ViewMode.TREE:
+            self.query_one(DataTable).action_scroll_right()
+            return
         item = self._current_item()
         if isinstance(item, DirNode) and item.rel_path in self._collapsed:
             self._collapsed.discard(item.rel_path)
@@ -829,7 +842,10 @@ class DirRift(App):
         self._rebuild_table()
 
     def action_collapse_node(self) -> None:
-        """Collapse current dir, or navigate to parent dir and collapse it."""
+        """Collapse current dir, or navigate to parent dir and collapse it.  In list mode, scroll left."""
+        if self._view_mode is not ViewMode.TREE:
+            self.query_one(DataTable).action_scroll_left()
+            return
         item = self._current_item()
         if isinstance(item, DirNode) and item.rel_path not in self._collapsed:
             self._collapsed.add(item.rel_path)

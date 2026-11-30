@@ -322,3 +322,35 @@ async def test_a_second_q_during_a_batch_abandons_it_with_exit_code_2(tmp_path, 
         await pilot.press('q')
         copy_may_finish.set()                      # let the worker thread end
     assert app.return_code == 2
+
+
+async def test_left_and_right_fold_and_unfold_a_directory_in_tree_mode(tmp_path):
+    left = _tree(tmp_path / 'l', d__f='aaaa')
+    right = _tree(tmp_path / 'r', d__f='bbbb')
+    app = _app(str(left), str(right))
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        await pilot.press('t')
+        await _move_to(app, pilot, 'd')
+        await pilot.press('left')
+        assert 'd' in app._collapsed
+        await pilot.press('right')
+        assert 'd' not in app._collapsed
+        await pilot.press('q')
+
+
+async def test_left_and_right_still_scroll_a_wide_table_in_list_mode(tmp_path):
+    long_name = 'n' * 200
+    left = _tree(tmp_path / 'l', **{long_name: 'aaaa'})
+    right = _tree(tmp_path / 'r', **{long_name: 'bbbb'})
+    app = _app(str(left), str(right))
+    async with app.run_test() as pilot:
+        await _wait_until_idle(app, pilot)
+        table = app.query_one('DataTable')
+        await pilot.press('right')
+        await pilot.pause()
+        assert table.scroll_x > 0
+        await pilot.press('left')
+        await pilot.pause()
+        assert table.scroll_x == 0
+        await pilot.press('q')

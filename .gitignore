@@ -33,3 +33,12 @@ __pycache__/
 # test files
 .pytest_cache/
 
+# Local environments and secrets
+.venv/
+venv/
+.env
+
+# What dirrift writes when run from the checkout: logs, caches and reports list real file paths
+*.log
+/*.csv
+/*.tsv

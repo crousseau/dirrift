@@ -1,4 +1,7 @@
-# FIXME: missing header
+# Copyright (c) 2026 Charly Rousseau <charly.rousseau@icm-institute.org>
+# Paris Brain Institute (Institut du Cerveau) — Laboratory of structural plasticity
+# https://parisbraininstitute.org/paris-brain-institute-research-teams/plastic-laboratory-brain-plasticity
+# SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os

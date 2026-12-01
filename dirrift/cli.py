@@ -7,7 +7,7 @@
 #
 # This file is part of dirrift.
 # Original author: Charly Rousseau (https://github.com/crousseau)
-# Repository: https://gitlab.com/icm-institute/renier/public/dirrift
+# Repository: https://github.com/crousseau/dirrift
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by

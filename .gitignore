@@ -22,8 +22,14 @@ Thumbs.db
 # Distutils files
 dist
 build
+*.egg-info/
+__pycache__/
 
 # pyc files
 *.pyc
 *.pyxc
 *.pyxbldc
+
+# test files
+.pytest_cache/
+

@@ -1,0 +1,25 @@
+stages:
+  - test
+  - packaging
+
+test:
+  stage: test
+  image: python:$PY
+  parallel:
+    matrix:
+      - PY: ["3.10", "3.11", "3.12", "3.13"]
+  script:
+    - python -m pip install --upgrade pip
+    - pip install -e ".[dev]"
+    - ruff check dirrift/
+    - pytest tests/ -x
+packaging:
+  stage: packaging
+  image: python:3.10
+  script:
+    - python -m pip install --upgrade pip build
+    - python -m build                      # sdist + wheel build
+    - pip install dist/*.whl
+    - dirrift --version                    # entry point works
+    - python -m dirrift --help
+    - cd /tmp && python -c "import dirrift; print(dirrift.__file__)"   # installed copy imports

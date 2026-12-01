@@ -37,12 +37,45 @@ from dirrift.styling import Sty
 # ── constants ────────────────────────────────────────────────────────────────
 DEFAULT_CSV_SEP = ';'
 HASH_ALGOS      = ('xxh64', 'xxh128', 'md5', 'sha1', 'sha256')
-DEFAULT_HASH    = 'xxh64'
+DEFAULT_HASH    = 'md5'
 CACHE_COLUMNS   = ('file', 'hash', 'size_bytes', 'mtime')
 COL_KEYS        = ('col_status', 'col_path', 'col_lsize', 'col_rsize', 'col_lmtime', 'col_rmtime')
 
+UNKNOWN_SIZE = -1
+UNKNOWN_ST_DEV = -1
 
 # ── enums ────────────────────────────────────────────────────────────────────
+
+class FileKind(str, Enum):
+    REGULAR = 'regular'
+    SYMLINK = 'symlink'
+    SPECIAL = 'special'      # fifo, socket, device node…
+    SKIPPED = 'skipped'     # directory the walk deliberately did not enter
+    ERROR   = 'error'        # lstat/readlink failed
+
+
+class ScannedFile(NamedTuple):
+    """One file discovered during a directory walk."""
+    path:        Path
+    size:        int          # bytes  (-1 on stat error)
+    mtime:       float        # epoch seconds   (for display)
+    mtime_ns:    int          # epoch nanosecs  (cache key)
+    kind:        FileKind   = FileKind.REGULAR
+    dev:         int = UNKNOWN_ST_DEV        # st_dev of the inode we measured; -1 if unknown
+    link_target: str | None = None
+    error:       str | None = None
+
+    @classmethod
+    def unresolved(cls, path: Path, kind: FileKind, error: str) -> ScannedFile:
+        """An entry with no usable stat data — unreadable, unsupported, or not walked."""
+        return cls(path, UNKNOWN_SIZE, 0.0, 0, kind, error=error)
+
+
+class SymlinkMode(str, Enum):
+    NEVER  = 'never'    # default: compare link targets as content
+    SAFE   = 'safe'     # follow only links resolving inside the root
+    ALWAYS = 'always'   # follow everything (loop-guarded)
+
 
 class ViewMode(str, Enum):
     LIST = 'list'
@@ -58,12 +91,24 @@ class Side(str, Enum):
     def label(self) -> str:
         return self.value.upper()
 
+    @property
+    def other(self) -> Side:
+        return Side.RIGHT if self is Side.LEFT else Side.LEFT
+
 
 class FileStatus(Enum):
     IDENTICAL  = 'identical'
     DIFFERENT  = 'different'
     LEFT_ONLY  = 'left_only'
     RIGHT_ONLY = 'right_only'
+    ERROR      = 'error'
+
+
+SUMMARY_GLYPHS = ((FileStatus.ERROR,      '⚠'),
+                  (FileStatus.DIFFERENT,  '≠'),
+                  (FileStatus.LEFT_ONLY,  '←'),
+                  (FileStatus.RIGHT_ONLY, '→'),
+                  (FileStatus.IDENTICAL,  '≡'))
 
 
 # ── status display mappings ──────────────────────────────────────────────────
@@ -72,16 +117,19 @@ STATUS_STYLE: dict[FileStatus, Sty] = {
     FileStatus.DIFFERENT:  Sty.ST_DIFF,
     FileStatus.LEFT_ONLY:  Sty.ST_LEFT,
     FileStatus.RIGHT_ONLY: Sty.ST_RIGHT,
+    FileStatus.ERROR:      Sty.ST_ERROR,
 }
 STATUS_ICON = {
     FileStatus.IDENTICAL:  '≡ SAME ',
     FileStatus.DIFFERENT:  '≠ DIFF ',
     FileStatus.LEFT_ONLY:  '← LEFT ',
     FileStatus.RIGHT_ONLY: '→ RIGHT',
+    FileStatus.ERROR:      '✗ ERROR',
 }
 STATUS_ORDER = {
     FileStatus.DIFFERENT: 0, FileStatus.LEFT_ONLY: 1,
     FileStatus.RIGHT_ONLY: 2, FileStatus.IDENTICAL: 3,
+    FileStatus.ERROR: 4,
 }
 
 SORT_KEYS = [
@@ -93,32 +141,28 @@ SORT_KEYS = [
     ('right_mtime', 'R mtime'),
 ]
 
+def cache_columns(algo: str) -> tuple[str, str, str, str]:
+    """Header for a dirrift-written cache.
+
+    The hash column is named after the algorithm so that a reader can identify
+    it without re-hashing anything (``_algo_from_column_name``), and mtimes are
+    integer nanoseconds so no rounding convention has to be guessed.
+    """
+    return 'file', algo, 'size_bytes', 'mtime_ns'
+
 # ── constants for the similarity bar ─────────────────────────────────────────
 BAR_WIDTH = 30
 BAR_STYLES: dict[FileStatus, tuple[Sty, str]] = {
+    FileStatus.ERROR:      (Sty.ST_ERROR, '█'),
     FileStatus.IDENTICAL:  (Sty.ST_SAME,  '░'),
     FileStatus.DIFFERENT:  (Sty.ST_DIFF,  '█'),
     FileStatus.LEFT_ONLY:  (Sty.ST_LEFT,  '█'),
     FileStatus.RIGHT_ONLY: (Sty.ST_RIGHT, '█'),
 }
-BAR_ORDER = (FileStatus.DIFFERENT, FileStatus.LEFT_ONLY,
+#: errors first and red; IDENTICAL last, because it takes the remainder —
+#: anything not listed here would silently be painted as identical.
+BAR_ORDER = (FileStatus.ERROR, FileStatus.DIFFERENT, FileStatus.LEFT_ONLY,
              FileStatus.RIGHT_ONLY, FileStatus.IDENTICAL)
-
-TREE_COLUMNS = [
-    ('Name', 60),
-    ('Status', 20),
-]
-
-
-# ── named tuples ─────────────────────────────────────────────────────────────
-
-class ScannedFile(NamedTuple):
-    """One file discovered during a directory walk."""
-    path:     Path
-    size:     int    # bytes  (-1 on stat error)
-    mtime:    float  # epoch seconds   (st_mtime  — for display)
-    mtime_ns: int    # epoch nanosecs  (st_mtime_ns — for cache key)
-
 
 # ── dataclasses ──────────────────────────────────────────────────────────────
 
@@ -128,11 +172,14 @@ class FileEntry:
     rel_path:    str
     status:      FileStatus
     left_path:   Path | None  = None
+    error:       str | None  = None
     right_path:  Path | None  = None
     left_size:   int | None   = None
     right_size:  int | None   = None
     left_mtime:  float | None = None
     right_mtime: float | None = None
+    left_kind: FileKind | None = None
+    right_kind: FileKind | None = None
 
     def side_path(self, side: Side) -> Path | None:
         return self.left_path if side is Side.LEFT else self.right_path
@@ -154,6 +201,9 @@ class FileEntry:
             if size is not ...: self.right_size = size
             if mtime is not ...: self.right_mtime = mtime
 
+    def side_kind(self, side: Side) -> FileKind | None:
+        return self.left_kind if side is Side.LEFT else self.right_kind
+
     @classmethod
     def from_scan(cls, rel: str, status: FileStatus,
                   left: ScannedFile | None = None, right: ScannedFile | None = None) -> FileEntry:
@@ -166,6 +216,8 @@ class FileEntry:
             right_size  = right.size if right else None,
             left_mtime  = left.mtime if left  else None,
             right_mtime = right.mtime if right else None,
+            left_kind   = left.kind  if left  else None,
+            right_kind  = right.kind if right else None,
         )
 
 
@@ -181,13 +233,48 @@ class DirNode:
         return self.rel_path.rsplit('/', 1)[-1] if '/' in self.rel_path else self.rel_path
 
 
+@dataclass(frozen=True)
+class MutationRequirement:
+    """State a mutation assumes; re-verified immediately before acting.
+
+    *follow_symlinks*: if *path* is a symlink, check the file it points to, as
+    the scan measured it, rather than the link itself.
+    """
+    path:            Path
+    size:            int | None   = None
+    mtime:           float | None = None
+    must_exist:      bool         = True
+    follow_symlinks: bool         = False
+
+    @classmethod
+    def unchanged_since_scan(cls, entry: FileEntry, side: Side, *,
+                             follow_symlinks: bool = False) -> MutationRequirement:
+        """The state recorded for one side of *entry* at scan time.
+
+        *follow_symlinks* says the scan followed symlinks (``--symlinks safe`` or
+        ``always``).  It only matters for a side the scan recorded as a regular file:
+        a link the scan did not follow (kind SYMLINK) was recorded as the link
+        itself, and is checked as the link itself.
+        """
+        path = entry.side_path(side)
+        if path is None:
+            raise ValueError(f'{entry.rel_path}: no {side.label} path to check')
+        scan_measured_the_target = follow_symlinks and entry.side_kind(side) is FileKind.REGULAR
+        return cls(path, entry.side_size(side), entry.side_mtime(side),
+                   follow_symlinks=scan_measured_the_target)
+
+    @classmethod
+    def absent(cls, path: Path) -> MutationRequirement:
+        """Nothing must be at *path* — refuse rather than overwrite."""
+        return cls(path, must_exist=False)
+
+
 @dataclass
 class BatchTask:
     """One unit of work for _run_batch.  execute() does I/O; on_success() mutates the entry."""
     entry:       FileEntry
-    check_path:  Path
-    check_size:  int | None
-    check_mtime: float | None
+    checks:      tuple[MutationRequirement, ...]
     execute:     Callable[[], None]
     on_success:  Callable[[], None]
     label:       str = ''
+    prune_from: Path | None = None   # directory that may have been emptied (delete only)

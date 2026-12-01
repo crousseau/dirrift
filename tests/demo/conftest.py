@@ -7,11 +7,10 @@ Only runs when tests in tests/demo/ are collected — never slows unit tests.
 from __future__ import annotations
 import shutil
 from collections import namedtuple
-from pathlib import Path
 import pytest
 
 # import the builders from the standalone script so they stay in sync
-from tools.make_demo import build_tree, apply_differences, CATALOGUE
+from tools.make_demo import build_tree, apply_differences
 import random
 
 DemoTrees = namedtuple('DemoTrees', [
@@ -38,16 +37,3 @@ def demo_trees(tmp_path_factory) -> DemoTrees:
     counts = apply_differences(left, right, rng)
 
     return DemoTrees(left, right, *counts)
-
-
-@pytest.fixture(scope='session')
-def demo_trees_stable(demo_trees) -> Path:
-    """Copy demo trees to a stable path for GIF recording.
-
-    /tmp/dirrift_demo is predictable for tools/record_demo.tape.
-    Skipped if already exists (allows re-recording without rebuild).
-    """
-    stable = Path('/tmp/dirrift_demo')
-    if not stable.exists():
-        shutil.copytree(demo_trees.left.parent, stable)
-    return stable

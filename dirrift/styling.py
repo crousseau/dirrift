@@ -17,6 +17,8 @@ from __future__ import annotations
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
+from rich.markup import escape as _escape
+
 if TYPE_CHECKING:
     from textual.app import App
 
@@ -25,7 +27,7 @@ class Sty(Enum):
     """Semantic colour roles — no raw colour strings outside _THEMES."""
     OK = auto(); WARN = auto(); ERR = auto(); INFO = auto()
     MUTED = auto(); ACCENT = auto()
-    ST_SAME = auto(); ST_DIFF = auto(); ST_LEFT = auto(); ST_RIGHT = auto()
+    ST_SAME = auto(); ST_DIFF = auto(); ST_LEFT = auto(); ST_RIGHT = auto(); ST_ERROR = auto()
 
 
 _THEMES: dict[str, dict[Sty, str]] = {
@@ -34,12 +36,14 @@ _THEMES: dict[str, dict[Sty, str]] = {
         Sty.INFO: 'blue', Sty.MUTED: 'dim', Sty.ACCENT: 'bold',
         Sty.ST_SAME: 'dim', Sty.ST_DIFF: 'bold yellow',
         Sty.ST_LEFT: 'bold cyan', Sty.ST_RIGHT: 'bold medium_purple',
+        Sty.ST_ERROR: 'bold red',
     },
     'light': {
         Sty.OK: 'dark_green', Sty.WARN: 'dark_orange', Sty.ERR: 'red3',
         Sty.INFO: 'dark_blue', Sty.MUTED: 'dim', Sty.ACCENT: 'bold',
         Sty.ST_SAME: 'dim', Sty.ST_DIFF: 'bold dark_orange',
         Sty.ST_LEFT: 'bold dark_cyan', Sty.ST_RIGHT: 'bold purple',
+        Sty.ST_ERROR: 'bold red',
     },
 }
 
@@ -61,6 +65,37 @@ def styled(text: str, role: Sty) -> str:
     s = _active_theme[role]
     return f'[{s}]{text}[/{s}]'
 
+
+def fmt(template: str, *args: object, role: Sty | None = None) -> str:
+    """Interpolate *args* into *template*, escaping every argument.
+
+    The template is ours — markup allowed.  The arguments are data — never
+    markup.  This is the inverse default of an f-string: you cannot inject a
+    filename without going through the escape.
+
+        fmt('file gone: {}', p.name, role=Sty.ERR)
+        fmt('{} failed ({}): {}', prog, rc, err[:120], role=Sty.ERR)
+    """
+    safe = tuple(_escape(str(a)) for a in args)
+    out = template.format(*safe)
+    return styled(out, role) if role is not None else out
+
+
+def as_plain(text: object, role: Sty | None = None) -> str:
+    """Render *text* as literal characters, never as Rich markup.
+
+    Paths, exception messages and subprocess output are **data**.  Interpolated
+    raw, a filename like ``report[final].txt`` silently loses ``[final]``, and
+    ``foo[/].bar`` raises MarkupError — from inside a progress callback, which
+    aborts the surrounding hash pass.
+
+    Pass *role* to colour it at the same time::
+
+        as_plain(path)                      # safe, unstyled
+        as_plain(f'file gone: {p.name}', Sty.ERR)
+    """
+    safe = _escape(str(text))
+    return styled(safe, role) if role is not None else safe
 
 # ── pygments theme mapping (for DiffOutputScreen) ────────────────────────────
 _TEXTUAL_TO_PYGMENTS = {

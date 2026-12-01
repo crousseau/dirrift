@@ -2,7 +2,6 @@
 # Copyright (c) 2026 Charly Rousseau <charly.rousseau@icm-institute.org>
 # Paris Brain Institute (Institut du Cerveau) — Laboratory of structural plasticity
 # https://parisbraininstitute.org/paris-brain-institute-research-teams/plastic-laboratory-brain-plasticity
-# All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # This file is part of dirrift.

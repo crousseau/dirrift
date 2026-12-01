@@ -34,7 +34,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Static, Input, LoadingIndicator, ListView, ListItem
 
 from dirrift.file_diffs import find_diff_tool, available_diff_tools
-from dirrift.styling import Sty, sty, styled, pygments_theme, as_plain
+from dirrift.styling import Sty, styled, pygments_theme, as_plain
 from dirrift.utils import fmt_size
 
 MAX_SHOWN_PATHS = 200

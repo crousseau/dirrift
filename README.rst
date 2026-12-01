@@ -5,6 +5,9 @@ dirrift
 Parallel binary folder diff TUI — compare two directory trees side-by-side
 with parallel checksumming.  Inspired by **meld** and **ncdu**.
 
+.. image:: docs/demo.gif
+   :alt: dirrift on two music libraries: the colours, a copy, a text diff, keep both, tree view, a guarded delete
+
 .. contents:: Table of Contents
    :local:
    :depth: 2
@@ -18,8 +21,28 @@ You have two copies of a large folder (backups, NAS mirrors, laptop vs desktop)
 and need to understand what differs, what's missing, and resolve conflicts —
 without waiting hours for a sequential diff or trusting timestamps alone.
 
-dirrift hashes files in parallel, uses an optional cache to skip unchanged files,
-and gives you a keyboard-driven TUI to review and act on differences.
+dirrift gives you a keyboard-driven TUI to review and act on the differences, and:
+
+- **Correct** — files are compared by content, never by timestamps.  Only files
+  of the same size are hashed, and two files are identical only when their
+  hashes match.
+- **Fast on big trees** — files are hashed in parallel (``-j``), with ``xxh64``
+  as a faster option, and files whose sizes differ are never read.
+  ``--make-cache`` hashes a tree once; later runs only read what is new or
+  changed, even after the tree moved to another mount point (``--cache-root``).
+- **Robust on big trees** — files are read in 1 MiB chunks, so a huge file
+  needs no more memory than a small one.  Scanning and hashing run in
+  background threads with a progress display, and an unreadable file or
+  directory becomes an error row instead of stopping the run.
+- **Safe to act on** — ``-n`` is read-only.  Nothing is replaced or deleted if
+  it changed since the scan, the delete dialog says which files have no other
+  copy, and every change on disk is written to the log.
+- **Answers "is my backup complete?"** — the summary says when one tree is a
+  subset of the other (``L ⊆ R``).  A tree nested inside the other (``/data``
+  and ``/data/backup``) is left out of the parent's scan, and the same folder
+  reached twice (symlink, bind mount, a share mounted twice) is refused.
+- **Scriptable** — ``--report`` writes TSV, CSV or JSON, and the exit code says
+  identical (0), different (1) or failed (2): ready for cron and CI.
 
 
 Quick start
@@ -41,6 +64,35 @@ Quick start
 
 From a source checkout, without installing, use ``python -m dirrift`` in place
 of ``dirrift``.
+
+
+Try it on fake data
+===================
+
+From a source checkout, ``tests/demo/manual_test.py`` builds two fake music
+libraries in ``/tmp/dirrift_manual_test`` (rebuilt on every run, unless
+``--keep``) and opens dirrift on them::
+
+    python tests/demo/manual_test.py --small --dry-run   # 5 files; nothing can change
+    python tests/demo/manual_test.py --small             # the same 5 files, actions allowed
+    python tests/demo/manual_test.py                     # a whole fake library, about 40 MB
+    python tests/demo/manual_test.py --keep              # reopen the last trees as they are
+
+``--small`` holds one file of each kind: ``same.txt`` and ``sub/nested.txt``
+(identical, hidden until you press ``i``), ``diff.txt`` (different),
+``left_only.txt`` and ``right_only.txt``.  Things to try, checking the result
+with ``ls`` in another terminal:
+
+- ``d`` on ``same.txt``: the dialog says the file has an identical copy on
+  the right; afterwards only that copy is left;
+- ``d`` on ``left_only.txt``: the dialog warns that this is the only copy;
+- ``c`` on ``left_only.txt``: it is copied to the right;
+- ``>`` on ``diff.txt``: the left version overwrites the right one, after a
+  warning that the right one cannot be recovered;
+- ``b`` on ``diff.txt``: both versions end up on both sides, as
+  ``diff.LEFT.txt`` and ``diff.RIGHT.txt``.
+
+``python tools/record_demo.py`` re-records the animation above.
 
 
 Install
@@ -590,6 +642,9 @@ These are deliberate design choices, not open bugs.
   restore-from-backup — will produce a stale cache hit.  Rebuild the cache if
   you suspect this or just if you want to be sure. Beware this may take a long
   time on large trees.
+- **Tested on Linux only.**  macOS should work but is untested, in particular
+  on case-insensitive APFS (two names differing only by case) and with HFS+
+  Unicode-normalised names.  Windows is untested.
 
 
 Architecture

@@ -629,6 +629,18 @@ which was also used for code review and bug hunting.  Every change is
 reviewed and tested by the author before it is merged, and the author
 maintains the code.
 
+From a source checkout::
+
+    pip install -e ".[dev]"
+    pytest -q                                   # the whole suite, about 20 s
+    ruff check dirrift/                         # as CI does
+    git config core.hooksPath .githooks         # once per clone: checks commit messages
+
+Commit subjects read ``PREFIX: area; what changes``, for example
+``BUGFIX: cache; a 32-digit cache is no longer confirmed as md5``.  The
+prefixes, and what each one means, are listed at the top of
+``.githooks/commit-msg``, which refuses a subject without one.
+
 
 Acknowledgements
 ================

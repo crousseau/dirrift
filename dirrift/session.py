@@ -13,7 +13,7 @@ from dirrift.hashing import HashCache, load_cache, resolve_cache_algo
 from dirrift.model import FileEntry, ScannedFile, SymlinkMode
 from dirrift.patterns import PathRules
 from dirrift.scanner import DirScanner, _detect_overlap, compare_directories
-from dirrift.utils import dbg, resolve_workers, same_object
+from dirrift.utils import resolve_workers, same_object, log_info, log_warning
 
 
 @dataclass(frozen=True)
@@ -124,7 +124,7 @@ class ComparisonSession:
 
     def drop_cache(self, reason: str) -> None:
         """Abandon the cache for the rest of this run.  A rescan would fail identically."""
-        dbg(f'cache dropped: {reason}')
+        log_warning(f'cache dropped: {reason}')
         self.cache = None
         self.cache_disabled = True
 
@@ -134,7 +134,7 @@ class ComparisonSession:
                                            explicit=self.cfg.hash_explicit,
                                            asserted=self.cfg.cache_algo)
         if algo != self.algo:
-            dbg(f'cache algo: {self.algo} → {algo}')
+            log_info(f'cache algo: {self.algo} → {algo}')
         self.algo = algo
         self._algo_resolved = True
         return warning

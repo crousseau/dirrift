@@ -634,3 +634,34 @@ class TestCopyWithoutLinkat:
         ops.copy(src, dst, follow_symlinks=False)
         assert dst.is_symlink() and os.readlink(dst) == str(target)
         assert target.stat().st_nlink == 1                # the target gained no hard link
+
+
+class TestChangesAreLogged:
+    """At the default log level, the log is a record of what dirrift changed on disk."""
+
+    @pytest.fixture
+    def records(self, isolated_log, caplog):
+        isolated_log.propagate = True
+        caplog.set_level('INFO', logger='dirrift')
+        return caplog
+
+    def test_delete(self, tmp_path, ops, records):
+        f = _file(tmp_path / 'f.txt')
+        ops.delete(f)
+        assert f'deleted {f}' in records.text
+
+    def test_copy(self, tmp_path, ops, records):
+        src = _file(tmp_path / 'src.txt')
+        ops.copy(src, tmp_path / 'dst.txt')
+        assert f'copied {src}' in records.text
+
+    def test_keep_both_renames(self, tmp_path, ops, records):
+        left, right = _file(tmp_path / 'l' / 'f.txt', b'l'), _file(tmp_path / 'r' / 'f.txt', b'r')
+        ops.keep_both(left, right)
+        assert 'renamed' in records.text and 'f.LEFT.txt' in records.text
+
+    def test_pruned_directories(self, tmp_path, ops, records):
+        empty = tmp_path / 'root' / 'a'
+        empty.mkdir(parents=True)
+        ops.prune_empty_dirs(empty, tmp_path / 'root')
+        assert 'removed empty directory' in records.text

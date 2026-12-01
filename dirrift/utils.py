@@ -32,37 +32,74 @@ _log = logging.getLogger('dirrift')
 _log.addHandler(logging.NullHandler())
 
 
-def _default_log_path() -> Path:
-    log_path_env_var = os.environ.get('DIRRIFT_LOG')
-    if log_path_env_var:
-        return Path(log_path_env_var).expanduser()
-    base = os.environ.get('XDG_STATE_HOME') or (Path.home() / '.local' / 'state')
-    return Path(base) / 'dirrift' / f'dirrift-{os.getpid()}.log'
+LOG_PATH_ENV_VAR = 'DIRRIFT_LOG'
+LOG_LEVELS = {'debug': logging.DEBUG, 'info': logging.INFO, 'warning': logging.WARNING, 'error': logging.ERROR}
+DEFAULT_LOG_LEVEL = 'info'
+LOG_FORMAT = '%(asctime)s %(levelname)-7s %(process)d %(threadName)-12s %(message)s'   # pid: runs may share a file
+LOG_FILE_MODE = 0o600                # the log lists file paths: readable by its owner only
 
 
-def init_debug_log(path: Path | None = None) -> Path | None:
-    """Called once from cli.main.  Never raises: logging is not a feature."""
-    p = path or _default_log_path()
+def requested_log_path(log_file: Path | None) -> Path | None:
+    """Where the user asked for a log: ``--log-file``, else ``$DIRRIFT_LOG``, else nowhere."""
+    if log_file is not None:
+        return log_file
+    from_env = os.environ.get(LOG_PATH_ENV_VAR)
+    return Path(from_env).expanduser() if from_env else None
+
+
+def _open_private_log(path: Path, banner: str) -> logging.FileHandler:
+    """Create *path* readable by its owner only (an existing file keeps its mode), append *banner*."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, LOG_FILE_MODE)
+    with os.fdopen(fd, 'a', encoding='utf-8') as fh:
+        fh.write(banner)
+    return logging.FileHandler(path, mode='a', encoding='utf-8', delay=True)
+
+
+def init_log(path: Path, level: str = DEFAULT_LOG_LEVEL, banner: str = '') -> Path | None:
+    """Start logging to *path*, appending.  Called once from cli.main.
+
+    *banner* is written first, whatever *level* is, so every run is marked in a
+    file that several runs append to.  Returns the file actually used: a private
+    temporary file when *path* cannot be written, None when neither can.  Never
+    raises: logging is not a feature.  Appending keeps the record of earlier runs,
+    including what they changed on disk.
+    """
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        h = logging.FileHandler(p, mode='w', encoding='utf-8', delay=True)
+        handler = _open_private_log(path, banner)
     except OSError:
         try:
-            fd, name = tempfile.mkstemp(prefix='dirrift-', suffix='.log')
+            fd, name = tempfile.mkstemp(prefix='dirrift-', suffix='.log')     # created with mode 600
             os.close(fd)
-            p = Path(name)
-            h = logging.FileHandler(p, mode='w', delay=True)
+            path = Path(name)
+            handler = _open_private_log(path, banner)
         except OSError:
             return None
-    h.setFormatter(logging.Formatter('%(asctime)s %(threadName)-12s %(message)s'))
-    _log.addHandler(h)
-    _log.setLevel(logging.DEBUG)
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    _log.addHandler(handler)
+    _log.setLevel(LOG_LEVELS[level])
     _log.propagate = False
-    return p
+    return path
 
 
 def dbg(msg: str) -> None:
+    """Detail for troubleshooting: cache keys, fallbacks taken, internal bookkeeping."""
     _log.debug(msg)
+
+
+def log_info(msg: str) -> None:
+    """What happened: scan and cache summaries, every change made on disk."""
+    _log.info(msg)
+
+
+def log_warning(msg: str) -> None:
+    """Something was skipped or degraded, but the run carried on correctly."""
+    _log.warning(msg)
+
+
+def log_error(msg: str) -> None:
+    """An operation failed, or a check refused to go ahead."""
+    _log.error(msg)
 
 
 def sanitise_tag(tag: str) -> str:
@@ -199,7 +236,7 @@ def full_fsync(fd: int) -> None:
             fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
             return
         except OSError as exc:
-            dbg(f'F_FULLFSYNC refused ({exc}); using fsync')
+            log_warning(f'F_FULLFSYNC refused ({exc}); using fsync')
     os.fsync(fd)
 
 
@@ -220,7 +257,7 @@ def lock_exclusive(fh) -> bool:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         return True
     except OSError as exc:
-        dbg(f'cache lock unavailable: {exc}')
+        log_warning(f'cache lock unavailable: {exc}')
         return False
 
 

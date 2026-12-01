@@ -238,7 +238,11 @@ Options
    * - ``--report``
      - Non-interactive: print diff to stdout and exit
    * - ``--report-fmt FMT``
-     - Output format: ``tsv`` (default), ``csv``
+     - Output format: ``tsv`` (default), ``csv``, ``json``
+   * - ``--log-file FILE``
+     - Append a log to ``FILE`` (default: ``$DIRRIFT_LOG``, else no log — see `Log`_)
+   * - ``--log-level LEVEL``
+     - ``debug``, ``info`` (default: includes every change made on disk), ``warning``, ``error``
    * - ``--version``
      - Print version and exit
 
@@ -524,27 +528,43 @@ Only text files can be diffed — binary files are detected via MIME type
 lookup (``mimetypes`` stdlib) with null-byte sniffing as fallback.
 
 
-Debug log
-=========
+Log
+===
 
-dirrift writes diagnostic output to the first of:
+dirrift writes a log only when asked to, to the first of:
 
-1. ``$DIRRIFT_LOG``, if set
-2. ``$XDG_STATE_HOME/dirrift/dirrift-<pid>.log``, if ``XDG_STATE_HOME`` is set
-3. ``~/.local/state/dirrift/dirrift-<pid>.log``
+1. ``--log-file FILE``
+2. ``$DIRRIFT_LOG``, if set
 
-A new file is created per run, so concurrent runs do no overwrite each
-other.  The log survives Textual's stream hijacking and is useful for troubleshooting cache
-misses, scan counts, and batch operation failures.
+Without either, nothing is written.  The file is appended to, so the record of
+earlier runs is kept.  Each run opens with a banner, written whatever the log
+level, and every line carries the process id, so runs sharing a file can be
+told apart::
 
-If the location cannot be created, dirrift falls back to a private temporary
-file and, failing that, runs with logging disabled — a missing log never
-prevents a comparison.
+    ######## 2026-11-30 17:30:34  dirrift 0.1.0  pid 41237  level info ########
+    # dirrift --symlinks safe /mnt/nas/photos /data/photos
+    2026-11-30 17:30:35,012 INFO    41237 MainThread   init: L=/mnt/nas/photos ...
+
+The log survives Textual's stream hijacking.
+
+``--log-level`` sets the least severe messages written:
+
+- ``error``: an operation failed, or a check refused to go ahead;
+- ``warning``: something was skipped or degraded, but the run carried on
+  correctly (an unreadable file, cache rows dropped, a weaker ``fsync``);
+- ``info`` (the default): scan and cache summaries, and **every change made on
+  disk** — each delete, copy, overwrite, keep-both rename and removed empty
+  directory, with its full path;
+- ``debug``: troubleshooting detail (cache keys, fallbacks taken).
+
+If the file cannot be written, dirrift says so on stderr and logs to a private
+temporary file instead, or, failing that, runs without a log — a missing log
+never prevents a comparison.
 
 .. IMPORTANT::
-    The log contains the full path of every file involved.  Point
-    ``$DIRRIFT_LOG`` at ``/dev/null`` (or a path you control) when working on
-    sensitive layouts.
+    The log contains the full path of every file involved.  It is off unless
+    you ask for it with ``--log-file`` or ``$DIRRIFT_LOG``.  dirrift creates it
+    readable by you only (mode 600); an existing file keeps its permissions.
 
 
 

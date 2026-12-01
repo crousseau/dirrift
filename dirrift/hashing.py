@@ -52,7 +52,7 @@ import pyarrow.csv as pacsv
 
 from dirrift.model import (CACHE_COLUMNS, DEFAULT_CSV_SEP, ScannedFile, FileEntry,
                            FileStatus, Side, HASH_ALGOS, cache_columns)
-from dirrift.utils import dbg, full_fsync, is_hex_string, MIB, KIB, lock_exclusive, unlock
+from dirrift.utils import dbg, full_fsync, is_hex_string, MIB, KIB, lock_exclusive, unlock, log_warning
 from dirrift.exceptions import DirriftError
 
 #: in-band failure markers — a leading NUL cannot occur in a hex digest
@@ -303,7 +303,7 @@ def _dump_rows(fh, columns: Sequence[str], rows: Iterable[Sequence[object]],
         writer.writerow(row)
         n += 1
     if n_skipped:
-        dbg(f'cache: {n_skipped:,} row(s) skipped, names not valid UTF-8')
+        log_warning(f'cache: {n_skipped:,} row(s) skipped, names not valid UTF-8')
     fh.flush()
     full_fsync(fh.fileno())
     return n
@@ -953,14 +953,14 @@ class HashCache:
 
     def _log_load_summary(self, stats: CacheLoadStats) -> None:
         if stats.n_ragged_repaired or stats.n_ragged_dropped:
-            dbg(f'HashCache: ragged rows — {stats.n_ragged_repaired} repaired '
+            log_warning(f'HashCache: ragged rows — {stats.n_ragged_repaired} repaired '
                 f'(separator in path), {stats.n_ragged_dropped} dropped')
         if stats.n_dropped:
-            dbg(f'HashCache: skipped {stats.n_dropped:,} row(s) — '
+            log_warning(f'HashCache: skipped {stats.n_dropped:,} row(s) — '
                 f'{stats.n_no_path} no path, {stats.n_bad_digest} bad digest, '
                 f'{stats.n_bad_size} bad size, {stats.n_bad_mtime} bad mtime')
         if not self._map:
-            dbg('HashCache: 0 usable entries loaded')
+            log_warning('HashCache: 0 usable entries loaded')
             return
         (kp, sz), (mns, _) = next(iter(self._map.items()))
         dbg(f'HashCache: {len(self._map):,} entries  sample key: ({kp!r}, {sz})  '

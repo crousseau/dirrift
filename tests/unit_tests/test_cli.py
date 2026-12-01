@@ -12,6 +12,7 @@ import csv
 import os
 import io
 import json
+import logging
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -704,3 +705,45 @@ class TestReportModeFailuresExitWith2:
         cache = tmp_path / 'cache.csv'
         cache.write_bytes(b'file;md5;size_bytes;mtime_ns\n/\xff\xfe;' + b'a' * 32 + b';1;1\n')
         assert main(['--report', '--cache', str(cache), '-H', 'md5', str(left), str(right)]) == 2
+
+
+class TestLogOptions:
+    def test_log_file_receives_the_run(self, tmp_path):
+        left, right = _tree(tmp_path / 'l', f='a'), _tree(tmp_path / 'r', f='a')
+        log = tmp_path / 'run.log'
+        assert main(['--report', '--log-file', str(log), str(left), str(right)]) == 0
+        assert 'level info' in log.read_text(encoding='utf-8')
+
+    def test_every_run_opens_with_a_banner_and_its_command_line_whatever_the_level(self, tmp_path):
+        left, right = _tree(tmp_path / 'l', f='a'), _tree(tmp_path / 'r', f='a')
+        log = tmp_path / 'run.log'
+        for _ in range(2):
+            main(['--report', '--log-level', 'error', '--log-file', str(log), str(left), str(right)])
+        lines = log.read_text(encoding='utf-8').splitlines()
+        banners = [ln for ln in lines if ln.startswith('######## ')]
+        assert len(banners) == 2 and f'pid {os.getpid()}' in banners[0]
+        assert f'# dirrift --report --log-level error --log-file {log} {left} {right}' in lines
+
+    def test_dirrift_log_is_used_without_the_option(self, tmp_path, monkeypatch):
+        left, right = _tree(tmp_path / 'l', f='a'), _tree(tmp_path / 'r', f='a')
+        log = tmp_path / 'env.log'
+        monkeypatch.setenv('DIRRIFT_LOG', str(log))
+        main(['--report', str(left), str(right)])
+        assert log.exists()
+
+    def test_nothing_is_logged_unless_asked(self, tmp_path, isolated_log):
+        left, right = _tree(tmp_path / 'l', f='a'), _tree(tmp_path / 'r', f='a')
+        main(['--report', str(left), str(right)])
+        assert not [h for h in isolated_log.handlers if hasattr(h, 'baseFilename')]
+
+    def test_log_level_is_honoured(self, tmp_path, isolated_log):
+        left, right = _tree(tmp_path / 'l', f='a'), _tree(tmp_path / 'r', f='a')
+        main(['--report', '--log-file', str(tmp_path / 'run.log'), '--log-level', 'error', str(left), str(right)])
+        assert isolated_log.level == logging.ERROR
+
+    def test_an_unwritable_log_is_announced_on_stderr(self, tmp_path, capsys):
+        left, right = _tree(tmp_path / 'l', f='a'), _tree(tmp_path / 'r', f='a')
+        blocker = tmp_path / 'a_file'
+        blocker.write_text('')
+        main(['--report', '--log-file', str(blocker / 'run.log'), str(left), str(right)])
+        assert 'cannot write the log' in capsys.readouterr().err

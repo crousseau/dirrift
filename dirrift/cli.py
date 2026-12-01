@@ -63,7 +63,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
+import shlex
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from dirrift import __version__
@@ -74,7 +77,8 @@ from dirrift.model import (DEFAULT_CSV_SEP, HASH_ALGOS, DEFAULT_HASH, FileEntry,
 from dirrift.patterns import PathRules, DEFAULT_EXCLUDES, load_exclude_file
 from dirrift.scanner import generate_cache
 from dirrift.session import ComparisonSession, Config
-from dirrift.utils import resolve_workers, sanitise_tag, MIB, init_debug_log, dbg
+from dirrift.utils import (resolve_workers, sanitise_tag, MIB, DEFAULT_LOG_LEVEL, LOG_LEVELS, LOG_PATH_ENV_VAR,
+                           init_log, requested_log_path)
 
 _FIELDS = ('status','path','left_size','right_size','left_mtime','right_mtime','note')
 
@@ -222,21 +226,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    default='tsv', help='output format (default: tsv)')
 
     g = p.add_argument_group('logging')
-    g.add_argument('--log-level', choices=('debug', 'info', 'warning', 'error'), default='info',
-                     help='log level (default: info)')
+    g.add_argument('--log-level', choices=tuple(LOG_LEVELS), default=DEFAULT_LOG_LEVEL,
+                   help='least severe messages written to the log (default: info, which includes '
+                        'every change made on disk; debug adds troubleshooting detail)')
     g.add_argument('--log-file', type=Path, default=None, metavar='FILE',
-                   help='Write diagnostic log; Do not provide a public log file path, '
-                        'it may contain sensitive information (e.g. file paths).')
+                   help=f'append a log to FILE (default: ${LOG_PATH_ENV_VAR} if set, else no log).  '
+                        'It contains file paths: do not put it somewhere public')
 
     p.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
 
     opts = p.parse_args(argv)
-
-    # logging
-    if opts.log_file is not None:
-        log_path = init_debug_log(opts.log_file)  # FIXME: use log_level to set logging level
-        if log_path is not None:
-            dbg(f'debug log: {log_path}')
 
     # Defaults and derived values
     opts.hash_explicit = opts.hash is not None
@@ -286,9 +285,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return opts
 
 
+def _run_banner(argv: list[str], level: str) -> str:
+    """Two lines opening one run in the log: when, which version, which process, and the command."""
+    started = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    return (f'######## {started}  dirrift {__version__}  pid {os.getpid()}  level {level} ########\n'
+            f'# dirrift {shlex.join(argv)}\n')
+
+
+def _start_log(log_file: Path | None, level: str, argv: list[str]) -> None:
+    """Log only when asked to; say so on stderr when the log lands elsewhere or nowhere."""
+    requested = requested_log_path(log_file)
+    if requested is None:
+        return
+    used = init_log(requested, level, banner=_run_banner(argv, level))
+    if used is None:
+        print(f'warning: cannot write the log to {requested}; running without a log', file=sys.stderr)
+    elif used != requested:
+        print(f'warning: cannot write the log to {requested}; logging to {used}', file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point.  Returns 0 = identical, 1 = differences found, 2 = error."""
+    argv = sys.argv[1:] if argv is None else argv
     opts = parse_args(argv)
+    _start_log(opts.log_file, opts.log_level, argv)
 
     try:
         make_hasher(opts.hash)

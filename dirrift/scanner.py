@@ -53,7 +53,7 @@ from dirrift.hashing import HashCache, hash_file, _hash_and_update, NULL, write_
 from dirrift.model import (FileEntry, FileKind, FileStatus, ScannedFile,
                            Side, STATUS_ORDER, SymlinkMode, UNKNOWN_ST_DEV, UNKNOWN_SIZE, cache_columns)
 from dirrift.patterns import PathRules
-from dirrift.utils import resolves_inside, dbg, posix_join, MIB
+from dirrift.utils import resolves_inside, posix_join, MIB, log_warning
 
 #: kinds that cannot be compared byte-for-byte on either side
 _UNCOMPARABLE = (FileKind.ERROR, FileKind.SPECIAL, FileKind.SKIPPED)
@@ -166,7 +166,7 @@ class DirScanner:
 
     # ── recording ─────────────────────────────────────────────────────────
     def _notify(self, sf: ScannedFile) -> None:
-        dbg(f'scan error: {sf.path}: {sf.error}')
+        log_warning(f'scan error: {sf.path}: {sf.error}')
         if self.on_error is not None:
             self.on_error(sf)
 

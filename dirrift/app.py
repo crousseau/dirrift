@@ -28,7 +28,7 @@ from dirrift.file_diffs import is_text_file, _TUI_PROGS, _GUI_PROGS, builtin_dif
 from dirrift.screens import (ScanOverlay, LoadingScreen, InputModal, HelpScreen, ConfirmScreen,
                              DiffToolScreen, DiffOutputScreen)
 from dirrift.styling import set_theme, styled, Sty, sty, as_plain, fmt
-from dirrift.utils import dbg, fmt_size, fmt_mtime, tagged_name
+from dirrift.utils import dbg, fmt_size, fmt_mtime, tagged_name, log_info, log_warning, log_error
 from dirrift.exceptions import DirriftError, AliasError
 
 if TYPE_CHECKING:
@@ -187,7 +187,7 @@ class DirRift(App):
         # ── sticky notices (survive summary-bar churn) ───────────────────
         self._cache_note: str | None = None
 
-        dbg(f'init: L={self._cfg.left}  R={self._cfg.right}  '
+        log_info(f'init: L={self._cfg.left}  R={self._cfg.right}  '
             f'algo={self._session.algo}  workers={self._cfg.workers}  '
             f'dry_run={self._file_ops.dry_run}  cache={self._cfg.cache}')
 
@@ -397,18 +397,18 @@ class DirRift(App):
                 self.call_from_thread(self._on_scan_failed, exc)
                 return
 
-            dbg(f'scanned: L={len(left)}  R={len(right)}  {self._scan_notes(rich=False)}')
+            log_info(f'scanned: L={len(left)}  R={len(right)}  {self._scan_notes(rich=False)}')
             self._report_scan_counts(left, right)
 
             entries = self._session.compare(left, right,
                                             progress_cb=self._progress_throttled(),
                                             cancel=cancel)
 
-            dbg(f'done: {len(entries)} entries  {self._cache_stats(rich=False)}')
+            log_info(f'done: {len(entries)} entries  {self._cache_stats(rich=False)}')
             self.call_from_thread(self._on_scan_complete, entries)
         except Exception:
             # A worker that dies silently leaves _busy stuck and the overlay up.
-            dbg('scan worker crashed:\n' + traceback.format_exc())
+            log_error('scan worker crashed:\n' + traceback.format_exc())
             self._safe_call(self._on_scan_failed, RuntimeError('internal error — see debug log'))
 
     def _load_cache_step(self) -> bool:
@@ -424,15 +424,15 @@ class DirRift(App):
             self.call_from_thread(self._cache_unusable, f'cache unusable: {exc}')
             return False
         except (UnicodeDecodeError, OSError) as exc:
-            dbg('cache load failed:\n' + traceback.format_exc())
+            log_error('cache load failed:\n' + traceback.format_exc())
             self.call_from_thread(self._dismiss_loading, '')
             self.call_from_thread(self._cache_unusable, f'cache unreadable ({type(exc).__name__}): {exc}')
             return False
 
         n = len(self._session.cache) if self._session.cache else 0
-        dbg(f'cache: {n:,} entries')
+        log_info(f'cache: {n:,} entries')
         if not n:
-            dbg('WARNING: cache loaded but empty')
+            log_warning('cache loaded but empty')
         self.call_from_thread(self._dismiss_loading, f'{n:,} cached hashes loaded')
         return True
 
@@ -446,12 +446,12 @@ class DirRift(App):
             self.call_from_thread(self._cache_unusable, str(exc))
             return
         except Exception as exc:
-            dbg('cache algo check failed:\n' + traceback.format_exc())
+            log_error('cache algo check failed:\n' + traceback.format_exc())
             self.call_from_thread(self._cache_unusable,
                                   f'cache algorithm check failed ({type(exc).__name__}): {exc}')
             return
         if warning:
-            dbg(f'cache algo warning: {warning}')
+            log_warning(f'cache algo warning: {warning}')
         self.call_from_thread(self._refresh_info_bar)
 
     def _new_cancel_token(self) -> threading.Event:
@@ -504,7 +504,7 @@ class DirRift(App):
         if self._cache is not None:
             err = self._cache.verify_integrity()
             if err:
-                dbg(f'CACHE INTEGRITY FAIL: {err}')
+                log_error(f'cache integrity check failed: {err}')
                 self._cache_note = f'cache modified externally: {err}'
                 self.push_screen(ConfirmScreen('Cache file changed while dirrift was running',
                                                detail=f'{err}\nDigests read from it may not describe the files on disk.',
@@ -516,7 +516,7 @@ class DirRift(App):
         try:
             cache_written = self._session.flush_cache()
         except (OSError, UnicodeError) as exc:  # avoid simple app crash on cache write failure
-            dbg('cache write failed:\n' + traceback.format_exc())
+            log_error('cache write failed:\n' + traceback.format_exc())
             cache_written = 0
             self.push_screen(ConfirmScreen('Cache not written',
                                            detail=f'{exc}\nThe comparison is complete; only the cache update was lost.',
@@ -1003,10 +1003,10 @@ class DirRift(App):
                     return idx, True, None
                 except AliasError as exc:
                     abort.set()           # every remaining delete would hit the same thing
-                    dbg(f'{op_name} ABORTED: {task.label}: {exc}')
+                    log_error(f'{op_name} stopped: {task.label}: {exc}')
                     return idx, False, f'{task.label}: {exc}'
                 except (OSError, RuntimeError) as exc:
-                    dbg(f'{op_name} fail: {task.label}: {exc}')
+                    log_error(f'{op_name} failed: {task.label}: {exc}')
                     return idx, False, f'{task.label}: {exc}'
 
             def _wrapped(idx_task: tuple[int, BatchTask]) -> tuple[int, bool, str | None]:
@@ -1023,7 +1023,7 @@ class DirRift(App):
             n_pruned = self._prune_after_batch(tasks, results)   # still in the worker
             self.call_from_thread(self._finish_batch, tasks, results, verb_past, n_pruned)
         except Exception:
-            dbg(f'{op_name} worker crashed:\n' + traceback.format_exc())
+            log_error(f'{op_name} worker crashed:\n' + traceback.format_exc())
             self._safe_call(self._on_batch_failed, 'internal error — see debug log')
 
     def _on_batch_failed(self, msg: str) -> None:
@@ -1054,7 +1054,7 @@ class DirRift(App):
                 try:
                     task.on_success()
                 except Exception as exc:      # a rescan may have replaced self._all
-                    dbg(f'on_success failed for {task.label}: {exc!r}')
+                    log_error(f'on_success failed for {task.label}: {exc!r}')
                     errors.append(f'{task.label}: bookkeeping failed ({exc})')
                 ok += 1
             elif error == ABORTED:

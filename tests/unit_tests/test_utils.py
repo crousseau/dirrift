@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from dirrift.utils import (full_fsync, fmt_size, fmt_mtime, glob_to_regex, is_hex_string, posix_join,
+from dirrift.utils import (LOG_PATH_ENV_VAR, dbg, full_fsync, fmt_size, fmt_mtime, glob_to_regex, init_log,
+                           is_hex_string, log_error, log_info, log_warning, posix_join, requested_log_path,
                            resolve_workers, resolves_inside, sanitise_tag, tagged_name)
 
 
@@ -277,3 +278,67 @@ class TestFullFsync:
         (tmp_path / 'src').write_bytes(b'payload')
         FileOps().copy(tmp_path / 'src', tmp_path / 'dst')
         assert calls == [f'fcntl:{self.MACOS_F_FULLFSYNC}'] * 2      # the file, then its directory
+
+
+class TestLog:
+    def test_the_option_wins_over_the_environment(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(LOG_PATH_ENV_VAR, str(tmp_path / 'env.log'))
+        assert requested_log_path(tmp_path / 'opt.log') == tmp_path / 'opt.log'
+
+    def test_the_environment_is_used_without_the_option(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(LOG_PATH_ENV_VAR, str(tmp_path / 'env.log'))
+        assert requested_log_path(None) == tmp_path / 'env.log'
+
+    def test_no_log_unless_asked(self):
+        assert requested_log_path(None) is None
+
+    @pytest.mark.parametrize('level, written', [
+        ('debug',   ['detail', 'happened', 'degraded', 'failed']),
+        ('info',    ['happened', 'degraded', 'failed']),
+        ('warning', ['degraded', 'failed']),
+        ('error',   ['failed']),
+    ])
+    def test_the_level_filters_what_is_written(self, tmp_path, level, written):
+        log = tmp_path / 'run.log'
+        assert init_log(log, level) == log
+        dbg('detail')
+        log_info('happened')
+        log_warning('degraded')
+        log_error('failed')
+        text = log.read_text(encoding='utf-8')
+        assert [w for w in ('detail', 'happened', 'degraded', 'failed') if w in text] == written
+
+    def test_a_second_run_appends(self, tmp_path):
+        log = tmp_path / 'run.log'
+        log.write_text('earlier run\n', encoding='utf-8')
+        init_log(log, 'info')
+        log_info('this run')
+        assert log.read_text(encoding='utf-8').startswith('earlier run\n')
+
+    def test_an_unwritable_path_falls_back_to_a_temporary_file(self, tmp_path):
+        blocker = tmp_path / 'a_file'
+        blocker.write_text('')
+        used = init_log(blocker / 'run.log', 'info')        # a file cannot be a directory
+        assert used is not None and used != blocker / 'run.log'
+        used.unlink(missing_ok=True)
+
+    @pytest.mark.skipif(os.name != 'posix', reason='POSIX permission bits')
+    def test_a_new_log_is_readable_by_its_owner_only(self, tmp_path):
+        log = tmp_path / 'run.log'
+        init_log(log, 'info')
+        assert log.stat().st_mode & 0o777 == 0o600
+
+    @pytest.mark.skipif(os.name != 'posix', reason='POSIX permission bits')
+    def test_an_existing_log_keeps_its_permissions(self, tmp_path):
+        log = tmp_path / 'run.log'
+        log.write_text('')
+        log.chmod(0o640)
+        init_log(log, 'info')
+        assert log.stat().st_mode & 0o777 == 0o640
+
+    def test_every_line_carries_the_process_id(self, tmp_path):
+        log = tmp_path / 'run.log'
+        init_log(log, 'info', banner='######## banner\n')
+        log_info('happened')
+        line = log.read_text(encoding='utf-8').splitlines()[-1]
+        assert f' {os.getpid()} ' in line and line.endswith('happened')

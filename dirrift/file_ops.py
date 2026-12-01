@@ -29,7 +29,7 @@ from pathlib import Path
 
 from dirrift.hashing import hash_file
 from dirrift.model import MutationRequirement
-from dirrift.utils import dbg, full_fsync, same_object, tagged_name
+from dirrift.utils import dbg, full_fsync, same_object, tagged_name, log_info, log_warning, log_error
 from dirrift.exceptions import AliasError
 
 
@@ -73,7 +73,7 @@ def _fsync_dir(path: Path) -> None:
         with _raw_fd(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)) as fd:
             full_fsync(fd)
     except OSError as exc:
-        dbg(f'fsync({path}) failed: {exc}')
+        log_warning(f'fsync({path}) failed: {exc}')
 
 
 def _refuse_symlinked_parents(dst: Path, root: Path) -> None:
@@ -222,6 +222,7 @@ class FileOps:
             if twin_is_a_link_to_path:
                 raise AliasError(f'{twin} is a symlink to {path} — deleting {path.name} would leave no copy')
         path.unlink()
+        log_info(f'deleted {path}')
         if twin is not None and not os.path.lexists(twin):
             raise AliasError(f'{twin} disappeared when {path} was deleted — the two trees share storage; batch stopped')
 
@@ -250,6 +251,7 @@ class FileOps:
             except OSError:
                 break
             removed.append(current)
+            log_info(f'removed empty directory {current}')
             current = current.parent
         return removed
 
@@ -309,11 +311,12 @@ class FileOps:
                     raise OSError(f'{err} during the copy — not overwritten')
                 os.replace(tmp, dst)   # atomic replace; Path.rename() fails on Windows if dst exists
             _fsync_dir(dst.parent) # …and the rename itself survives a crash
+            log_info(f'copied {src} → {dst}' + (' (replaced the previous version)' if replacing else ''))
         finally:
             try:
                 tmp.unlink(missing_ok=True)
             except OSError as exc:                       # must not mask the real failure
-                dbg(f'copy: could not remove {tmp}: {exc}')
+                log_warning(f'copy: could not remove {tmp}: {exc}')
 
     @_mutates
     def keep_both(self, left: Path, right: Path, verify_hash: str | None = None, *,
@@ -352,11 +355,12 @@ class FileOps:
         except OSError: # rollback left rename on error
             l_tag.rename(left)
             raise
+        log_info(f'renamed {left} → {l_tag.name} and {right} → {r_tag.name}')
         try:
             self.copy(l_tag, right.parent / l_tag.name, verify_hash=verify_hash, follow_symlinks=follow_symlinks)
             self.copy(r_tag, left.parent  / r_tag.name, verify_hash=verify_hash, follow_symlinks=follow_symlinks)
         except OSError:
-            dbg(f'keep_both: copies failed, tree left with {l_tag.name}/{r_tag.name}')
+            log_error(f'keep_both: copies failed, tree left with {l_tag.name}/{r_tag.name}')
             raise                          # renames kept on purpose: see the docstring
         _fsync_dir(left.parent)            # the two renames (copies already synced theirs)
         _fsync_dir(right.parent)

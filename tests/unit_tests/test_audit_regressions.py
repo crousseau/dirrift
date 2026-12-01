@@ -150,13 +150,22 @@ class TestDeleteBreakdown:
         entries = ([_entry(f'i{n}', FileStatus.IDENTICAL) for n in range(3)]
                    + [_entry('e', FileStatus.ERROR), _entry('d', FileStatus.DIFFERENT)])
         text = '\n'.join(delete_breakdown(entries, Side.RIGHT))
-        assert '3 have an identical copy on LEFT' in text
-        assert '1 could not be compared' in text
-        assert '1 differ from the LEFT version' in text
+        assert '3 files have an identical copy on LEFT' in text
+        assert '1 file could not be compared' in text
+        assert '1 file differs from the LEFT version' in text
+
+    def test_one_file_reads_in_the_singular(self):
+        """It used to say "1 have an identical copy" and "1 exist ONLY ... they will be gone"."""
+        assert delete_breakdown([_entry('a', FileStatus.IDENTICAL)], Side.LEFT) == [
+            '1 file has an identical copy on RIGHT']
 
     def test_right_only_is_the_danger_line_when_deleting_right(self):
         lines = delete_breakdown([_entry('x', FileStatus.RIGHT_ONLY)], Side.RIGHT)
-        assert lines == ['⚠ 1 exist ONLY on RIGHT — no other copy, they will be gone']
+        assert lines == ['⚠ 1 file exists ONLY on RIGHT — no other copy, it will be gone']
+
+    def test_several_only_copies_read_in_the_plural(self):
+        lines = delete_breakdown([_entry(n, FileStatus.RIGHT_ONLY) for n in 'xy'], Side.RIGHT)
+        assert lines == ['⚠ 2 files exist ONLY on RIGHT — no other copy, they will be gone']
 
     def test_zero_counts_are_omitted(self):
         assert delete_breakdown([], Side.LEFT) == []

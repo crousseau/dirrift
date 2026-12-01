@@ -93,6 +93,16 @@ def subset_relation(counts: Counter) -> str | None:
     return None
 
 
+def _files(n: int) -> str:
+    """'1 file', '3 files'."""
+    return f'{n:,} file' if n == 1 else f'{n:,} files'
+
+
+def _singular_or_plural(n: int, singular: str, plural: str) -> str:
+    """The word that fits a count of *n*: ``_singular_or_plural(1, 'has', 'have')`` is 'has'."""
+    return singular if n == 1 else plural
+
+
 def _counted(pairs: Iterable[tuple[int, str]]) -> list[str]:
     """Keep the lines whose count is non-zero."""
     return [text for n, text in pairs if n]
@@ -106,12 +116,18 @@ def delete_breakdown(entries: Iterable[FileEntry], side: Side) -> list[str]:
     """
     only_here = {Side.LEFT: FileStatus.LEFT_ONLY, Side.RIGHT: FileStatus.RIGHT_ONLY}[side]
     c = Counter(e.status for e in entries)
+    n_only_here, n_errors = c[only_here], c[FileStatus.ERROR]
+    n_different, n_identical = c[FileStatus.DIFFERENT], c[FileStatus.IDENTICAL]
     other = side.other.label
     return _counted([
-        (c[only_here],            f'⚠ {c[only_here]:,} exist ONLY on {side.label} — no other copy, they will be gone'),
-        (c[FileStatus.ERROR],     f'⚠ {c[FileStatus.ERROR]:,} could not be compared (errors) — unverified'),
-        (c[FileStatus.DIFFERENT], f'{c[FileStatus.DIFFERENT]:,} differ from the {other} version (that version stays)'),
-        (c[FileStatus.IDENTICAL], f'{c[FileStatus.IDENTICAL]:,} have an identical copy on {other}'),
+        (n_only_here, f'⚠ {_files(n_only_here)} {_singular_or_plural(n_only_here, "exists", "exist")}'
+                      f' ONLY on {side.label} — no other copy,'
+                      f' {_singular_or_plural(n_only_here, "it", "they")} will be gone'),
+        (n_errors,    f'⚠ {_files(n_errors)} could not be compared (errors) — unverified'),
+        (n_different, f'{_files(n_different)} {_singular_or_plural(n_different, "differs", "differ")}'
+                      f' from the {other} version (that version stays)'),
+        (n_identical, f'{_files(n_identical)} {_singular_or_plural(n_identical, "has", "have")}'
+                      f' an identical copy on {other}'),
     ])
 
 

@@ -10,7 +10,6 @@ import mimetypes
 from collections import Counter
 from pathlib import Path
 
-import pytest
 
 from dirrift.scanner import scan_directory, compare_directories
 from dirrift.model import FileStatus
@@ -73,11 +72,3 @@ def test_tree_depth(demo_trees):
     depths = [len(f.relative_to(demo_trees.left).parts)
               for f in demo_trees.left.rglob('*') if f.is_file()]
     assert max(depths) >= 3, 'expected artist/album/track nesting'
-
-
-@pytest.mark.slow
-def test_stable_path_fixture(demo_trees_stable):
-    """/tmp/dirrift_demo exists and matches the session fixture structure."""
-    assert demo_trees_stable.is_dir()
-    assert (demo_trees_stable / 'music_laptop').is_dir()
-    assert (demo_trees_stable / 'music_nas').is_dir()

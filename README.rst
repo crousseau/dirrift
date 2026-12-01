@@ -5,7 +5,7 @@ dirrift
 Parallel binary folder diff TUI — compare two directory trees side-by-side
 with parallel checksumming.  Inspired by **meld** and **ncdu**.
 
-.. image:: docs/demo.gif
+.. image:: https://raw.githubusercontent.com/crousseau/dirrift/main/docs/demo.gif
    :alt: dirrift on two music libraries: the colours, a copy, a text diff, keep both, tree view, a guarded delete
 
 .. contents:: Table of Contents
@@ -108,7 +108,7 @@ Install
     pip install "dirrift[fast]"
 
     # development install
-    git clone https://gitlab.com/icm-institute/renier/public/dirrift
+    git clone https://github.com/crousseau/dirrift
     cd dirrift
     pip install -e ".[dev]"
     pytest
@@ -116,7 +116,7 @@ Install
 Conda users::
 
     conda env create -f environment.yml
-    conda activate dirrift
+    conda activate dirrift_env
 
 **Optional dependencies**:
 

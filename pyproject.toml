@@ -41,7 +41,8 @@ snapshot = ["pytest-textual-snapshot"]
 dirrift = "dirrift.cli:main"
 
 [project.urls]
-Repository = "https://gitlab.com/icm-institute/renier/public/dirrift"
+Repository = "https://github.com/crousseau/dirrift"
+Issues     = "https://github.com/crousseau/dirrift/issues"
 
 [tool.setuptools.dynamic]
 version = { attr = "dirrift.__version__" }

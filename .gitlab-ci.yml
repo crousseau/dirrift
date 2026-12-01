@@ -17,8 +17,9 @@ packaging:
   stage: packaging
   image: python:3.10
   script:
-    - python -m pip install --upgrade pip build
+    - python -m pip install --upgrade pip build twine
     - python -m build                      # sdist + wheel build
+    - twine check --strict dist/*          # the README renders on PyPI, metadata is complete
     - pip install dist/*.whl
     - dirrift --version                    # entry point works
     - python -m dirrift --help

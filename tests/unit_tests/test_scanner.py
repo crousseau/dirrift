@@ -540,14 +540,15 @@ class TestDirScannerRerun:
         f.unlink()
         assert sc.run() == {}
 
-    def test_root_device_is_restatted(self, tmp_path):
+    def test_root_device_is_restatted(self, tmp_path, monkeypatch):
         """A rescan exists because the filesystem changed — a stale st_dev is a bug."""
         write(tmp_path / 'a.txt')
         sc = DirScanner(tmp_path, same_fs=True)
         sc.run()
-        first = sc.root_dev
+        remounted_dev = sc.root_dev + 1
+        force_dev(monkeypatch, lambda p: p == tmp_path, remounted_dev)    # the root is now another mount
         sc.run()
-        assert sc.root_dev == first is not None
+        assert sc.root_dev == remounted_dev
 
 
 class TestScanDirectoryHelper:

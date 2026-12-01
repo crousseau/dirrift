@@ -118,9 +118,8 @@ class TestHashCacheLoad:
         p = tmp_path / 'cache.csv'
         p.write_text('file;hash;size_bytes;mtime\nsome/file.txt;abc123;42;1000.0\n')
         cache = HashCache(p, cache_root=Path('/mnt/nas'))
-        hit = cache.get(Path('/mnt/nas/some/file.txt'), 42, 1_000_000_000_000)
-        # mtime won't match exactly but key should be in map
-        assert len(cache) == 1
+        mtime_ns = 1000 * 1_000_000_000                       # the 1000.0 s of the row
+        assert cache.get(Path('/mnt/nas/some/file.txt'), 42, mtime_ns) == 'abc123'
 
 
 class TestHashCacheGet:

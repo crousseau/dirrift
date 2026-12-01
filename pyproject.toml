@@ -49,6 +49,15 @@ version = { attr = "dirrift.__version__" }
 [tool.setuptools.packages.find]
 include = ["dirrift*"]      # explicit: tests/ is a package too
 
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+# Real errors only: syntax (E9) and pyflakes (F: undefined or unused names, bad format strings).
+# Not style: the compact one-line forms used here are deliberate.  Pinned so that CI does not
+# change its verdict with every ruff release.
+select = ["E9", "F"]
+
 [tool.pytest.ini_options]
 testpaths    = ["tests"]
 asyncio_mode = "auto"

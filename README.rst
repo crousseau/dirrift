@@ -356,7 +356,7 @@ Other
    * - ``r``
      - Re-scan both directories
    * - ``?``
-     - Help overlay
+     - Keyboard reference, in two pages: ``←`` ``→`` turn the page, ``↑`` ``↓`` scroll, any other key closes
    * - ``q``
      - Quit
 

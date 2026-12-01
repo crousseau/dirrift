@@ -36,9 +36,7 @@ if TYPE_CHECKING:
     from dirrift.hashing import HashCache
 
 
-HELP_LEFT = '''\
-[b]dirrift — Keyboard Reference[/b]
-
+HELP_BROWSING = '''\
 [b]Navigation[/b]
   ↑ / k           move up
   ↓ / j           move down
@@ -62,7 +60,7 @@ HELP_LEFT = '''\
   S               reverse sort direction
 '''
 
-HELP_RIGHT = '''\
+HELP_ACTIONS = '''\
 [b]Actions[/b]  (marked rows, else current row)
 [dim]  in tree mode a directory means all children[/dim]
   d               delete from LEFT
@@ -82,9 +80,11 @@ HELP_RIGHT = '''\
   ?               this help
   q               quit
 
-[dim]Every action confirms first, re-checks size and \
-mtime, and skips anything that changed.[/dim]
+[dim]Every action confirms first, re-checks size and mtime,
+and skips anything that changed.[/dim]
 '''
+
+HELP_PAGES = (HELP_BROWSING, HELP_ACTIONS)
 
 STALE = '\x00stale:'  # Sentinel prefix for stale rows
 ABORTED = '\x00aborted'  # Sentinel for tasks never attempted because the batch was stopped
@@ -945,7 +945,7 @@ class DirRift(App):
         self._start_scan()
 
     def action_help(self) -> None:
-        self.push_screen(HelpScreen(HELP_LEFT, HELP_RIGHT))
+        self.push_screen(HelpScreen(HELP_PAGES))
 
     def action_quit(self) -> None:
         """Exit code: 0 identical, 1 differences, 2 no completed comparison."""

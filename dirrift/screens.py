@@ -6,7 +6,7 @@
 
 Modal dialogs
 -------------
-``HelpScreen``       — full-screen keybinding reference, any key dismisses
+``HelpScreen``       — keybinding reference in pages: ← → turn, ↑ ↓ scroll, any other key closes
 ``ConfirmScreen``    — yes/no dialog with optional scrollable file list
 ``LoadingScreen``    — non-interactive overlay with spinner
 ``InputModal``       — single-line text input (search, filter)
@@ -22,14 +22,17 @@ Diff screens
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from rich.syntax import Syntax
+from rich.cells import cell_len
+from rich.text import Text
 
-from textual import on
+from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, ScrollableContainer
+from textual.containers import Horizontal, Vertical, VerticalScroll, ScrollableContainer
 from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Static, Input, LoadingIndicator, ListView, ListItem
 
@@ -41,31 +44,77 @@ MAX_SHOWN_PATHS = 200
 
 
 class HelpScreen(ModalScreen):
-    """Two-column keybinding reference overlay — press any key to close."""
-    DEFAULT_CSS = '''
-    HelpScreen { align: center middle; }
-    #help-box   { background: $surface; border: round $accent; padding: 1 2;
-                  width: auto; max-width: 96%; height: auto; max-height: 96%; }
-    #help-title { text-style: bold; margin-bottom: 1; }
-    #help-cols  { width: auto; height: auto; }
-    .help-col   { width: 46; height: auto; padding: 0 1; }
-    #help-foot  { margin-top: 1; color: $text-muted; }
-    '''
+    """Keyboard reference, one page at a time.
 
-    def __init__(self, left: str, right: str) -> None:
+    ← / → turn the page; ↑ ↓ PgUp PgDn Home End scroll a page taller than the
+    terminal; any other key closes.  The dots under the page show which page is open.
+    """
+    DEFAULT_CSS = '''
+    HelpScreen  { align: center middle; }
+    #help-box   { background: $surface; border: round $accent; padding: 0 2;
+                  width: auto; max-width: 100%; height: auto; }
+    #help-title { text-style: bold; margin: 1 0; }
+    #help-page  { width: auto; height: auto; scrollbar-size-vertical: 1; }
+    #help-text  { width: auto; }
+    #help-dots  { width: 100%; content-align: center middle; margin-top: 1; }
+    #help-foot  { color: $text-muted; margin-bottom: 1; }
+    '''
+    TITLE = 'dirrift — Keyboard Reference'
+    FOOTER = '← → turn the page   ↑ ↓ scroll   any other key closes'
+    ROWS_AROUND_THE_PAGE = 10           # border 2, title 3, dots 2, footer 2, one free row of screen
+    COLUMNS_AROUND_THE_PAGE = 8         # border 2, padding 4, scrollbar 1, one free column of screen
+    PAGE_TURN = {'left': -1, 'right': +1}
+
+    def __init__(self, pages: tuple[str, ...]) -> None:
         super().__init__()
-        self._left, self._right = left, right
+        self._pages = pages
+        self._current = 0
+        self._widest_line = max(cell_len(line) for page in pages for line in Text.from_markup(page).plain.splitlines())
 
     def compose(self) -> ComposeResult:
         with Vertical(id='help-box'):
-            yield Static('dirrift — Keyboard Reference', id='help-title')
-            with Horizontal(id='help-cols'):
-                yield Static(self._left,  classes='help-col')
-                yield Static(self._right, classes='help-col')
-            yield Static('Press any key to close.', id='help-foot')
+            yield Static(self.TITLE, id='help-title')
+            with VerticalScroll(id='help-page', can_focus=False):
+                yield Static(self._pages[0], id='help-text')
+            yield Static(self._dots(), id='help-dots')
+            yield Static(self.FOOTER, id='help-foot')
 
-    def on_key(self, _event) -> None:
-        self.dismiss()
+    def on_mount(self) -> None:
+        self._fit_to_terminal()
+
+    def on_resize(self) -> None:
+        self._fit_to_terminal()
+
+    def _fit_to_terminal(self) -> None:
+        """As wide as the widest line, as tall as the terminal allows; beyond that the page scrolls."""
+        page = self.query_one('#help-page', VerticalScroll)
+        page.styles.max_height = max(1, self.app.size.height - self.ROWS_AROUND_THE_PAGE)
+        width = min(self._widest_line, self.app.size.width - self.COLUMNS_AROUND_THE_PAGE)
+        self.query_one('#help-text', Static).styles.width = max(1, width)
+
+    def _dots(self) -> str:
+        """'● ○' on the first of two pages, '○ ●' on the second."""
+        return ' '.join(styled('●', Sty.ACCENT) if i == self._current else '○' for i in range(len(self._pages)))
+
+    def _scrolling(self) -> dict[str, Callable[..., object]]:
+        page = self.query_one('#help-page', VerticalScroll)
+        return {'up': page.scroll_up, 'down': page.scroll_down, 'pageup': page.scroll_page_up,
+                'pagedown': page.scroll_page_down, 'home': page.scroll_home, 'end': page.scroll_end}
+
+    def on_key(self, event: events.Key) -> None:
+        event.stop()
+        if event.key in self.PAGE_TURN:
+            self._turn_page(self.PAGE_TURN[event.key])
+        elif event.key in self._scrolling():
+            self._scrolling()[event.key](animate=False)
+        else:
+            self.dismiss()
+
+    def _turn_page(self, step: int) -> None:
+        self._current = min(max(self._current + step, 0), len(self._pages) - 1)
+        self.query_one('#help-text', Static).update(self._pages[self._current])
+        self.query_one('#help-dots', Static).update(self._dots())
+        self.query_one('#help-page', VerticalScroll).scroll_home(animate=False)
 
 
 class ConfirmScreen(ModalScreen):

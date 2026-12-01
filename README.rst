@@ -593,7 +593,7 @@ earlier runs is kept.  Each run opens with a banner, written whatever the log
 level, and every line carries the process id, so runs sharing a file can be
 told apart::
 
-    ######## 2026-11-30 17:30:34  dirrift 0.1.0  pid 41237  level info ########
+    ######## 2026-11-30 17:30:34  dirrift 0.2.0  pid 41237  level info ########
     # dirrift --symlinks safe /mnt/nas/photos /data/photos
     2026-11-30 17:30:35,012 INFO    41237 MainThread   init: L=/mnt/nas/photos ...
 
